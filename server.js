@@ -106,9 +106,9 @@ app.post('/api/start', upload.array('files', 5), async (req, res) => {
     const sid = crypto.randomUUID();
     sessions.set(sid, session);
     res.json({ sid, reply: text, audio });
-  } catch (err) {
+    } catch (err) {
     console.error('start error:', err.message);
-    res.status(502).json({ error: 'Could not start the call.' });
+    res.status(502).json({ error: 'Could not start the call: ' + err.message });
   }
 });
 
@@ -131,7 +131,7 @@ app.post('/api/turn', upload.single('audio'), async (req, res) => {
     res.json({ heard, reply: text, audio });
   } catch (err) {
     console.error('turn error:', err.message);
-    res.status(502).json({ error: 'The AI request failed.' });
+    res.status(502).json({ error: 'The AI request failed: ' + err.message });
   }
 });
 
