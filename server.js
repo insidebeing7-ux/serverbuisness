@@ -10,7 +10,16 @@ const VOICE = process.env.VOICE || 'youssef';
 const MAX_KNOWLEDGE_CHARS = 30000;
 const SESSION_TTL_MS = 60 * 60 * 1000;
 
-const app = express();                                     // ← THE MISSING LINE
+const app = express();
+
+// Allow the page hosted on Cloudflare to call this server
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 
 const upload = multer({
   storage: multer.memoryStorage(),
