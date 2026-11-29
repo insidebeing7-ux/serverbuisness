@@ -87,7 +87,33 @@ async function reply(session, message) {
 async function speak(text) {
   const r = await aiPost('/speak', { text, voice: VOICE });
   return Buffer.from(await r.arrayBuffer()).toString('base64');
-}                                                            // ← NEW (end)
+}
+
+// Short phrases said while the AI is thinking (edit them to match your language)
+const FILLER_TEXTS = [
+  'لحظة من فضلك، نشوفلك على المعلومة.',
+  'ثواني برك، نثبت في الملف.',
+  'استنى شوية، نشوف معاك.'
+];
+let fillersPromise = null; // generated once, then kept in memory (Tapra bills only once)
+function getFillers() {
+  if (!fillersPromise) {
+    fillersPromise = Promise.all(FILLER_TEXTS.map(speak)).catch((e) => {
+      fillersPromise = null;
+      throw e;
+    });
+  }
+  return fillersPromise;
+}
+
+app.get('/api/fillers', async (req, res) => {
+  try {
+    res.json({ fillers: await getFillers() });
+  } catch (err) {
+    console.error('fillers error:', err.message);
+    res.json({ fillers: [] });
+  }
+});
 
 // Press "Call": store prompt + files, AI greets the client
 app.post('/api/start', upload.array('files', 5), async (req, res) => {
