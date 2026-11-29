@@ -197,4 +197,6 @@ app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
   keepAlive();                       // wake the AI service right at startup
   setInterval(keepAlive, PING_MS);   // then every 10 minutes
+  // generate the "one moment" fillers now, so they are ready before the first call
+  setTimeout(() => getFillers().catch((e) => console.error('filler warmup:', e.message)), 15000);
 });
