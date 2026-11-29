@@ -1,15 +1,16 @@
 const express = require('express');
 const multer = require('multer');
 const path = require('path');
-const crypto = require('crypto');                          // ← NEW (replaces child_process)
+const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
-const AI_URL = process.env.AI_SERVICE_URL;                 // ← MOVED here
-const AI_KEY = process.env.AI_SERVICE_KEY;                 // ← MOVED here
-const VOICE = process.env.VOICE || 'youssef';              // ← NEW
+const AI_URL = process.env.AI_SERVICE_URL;
+const AI_KEY = process.env.AI_SERVICE_KEY;
+const VOICE = process.env.VOICE || 'youssef';
 const MAX_KNOWLEDGE_CHARS = 30000;
-const SESSION_TTL_MS = 60 * 60 * 1000;                     // ← NEW
-// REMOVED: spawn, PYTHON, AI_SCRIPT, AI_TIMEOUT_MS
+const SESSION_TTL_MS = 60 * 60 * 1000;
+
+const app = express();                                     // ← THE MISSING LINE
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -75,7 +76,6 @@ async function speak(text) {
   return Buffer.from(await r.arrayBuffer()).toString('base64');
 }                                                            // ← NEW (end)
 
-// The front end posts here: phone, prompt and files
 // Press "Call": store prompt + files, AI greets the client
 app.post('/api/start', upload.array('files', 5), async (req, res) => {
   try {
