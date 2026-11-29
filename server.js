@@ -101,7 +101,14 @@ app.post('/api/start', upload.array('files', 5), async (req, res) => {
       const text = await fileToText(file);
       if (text) knowledge += `--- FILE: ${file.originalname} ---\n${text}\n\n`;
     }
-    knowledge = knowledge.slice(0, MAX_KNOWLEDGE_CHARS);
+        knowledge = knowledge.slice(0, MAX_KNOWLEDGE_CHARS);
+    console.log('files:', (req.files || []).length, 'knowledge chars:', knowledge.length);
+
+    if ((req.files || []).length && !knowledge) {
+      return res.status(400).json({
+        error: 'Could not read the uploaded file. Use .txt, .md, .csv, .json or a text-based .pdf.'
+      });
+    }
 
     const session = { prompt, knowledge, history: [], last: Date.now() };
     const text = await reply(session, '[The call just connected. Greet the client and begin.]');
