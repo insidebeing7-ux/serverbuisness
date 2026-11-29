@@ -116,8 +116,12 @@ app.post('/api/start', upload.array('files', 5), async (req, res) => {
 
     const sid = crypto.randomUUID();
     sessions.set(sid, session);
-    res.json({ sid, reply: text, audio });
-    } catch (err) {
+    res.json({
+      sid, reply: text, audio,
+      loaded: (req.files || []).map((f) => f.originalname),
+      chars: knowledge.length
+    });
+  } catch (err) {
     console.error('start error:', err.message);
     res.status(502).json({ error: 'Could not start the call: ' + err.message });
   }
