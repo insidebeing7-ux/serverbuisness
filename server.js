@@ -91,9 +91,9 @@ async function speak(text) {
 
 // Short phrases said while the AI is thinking (edit them to match your language)
 const FILLER_TEXTS = [
-  'لحظة من فضلك، نشوفلك على المعلومة.',
-  'ثواني برك، نثبت في الملف.',
-  'استنى شوية، نشوف معاك.'
+  'لحظة من فضلك، نثبت في المعلومات.',
+  'ثواني برك، نشوف في الملف.',
+  'استنى شوية، نتأكد من المعلومة.'
 ];
 let fillersPromise = null; // generated once, then kept in memory (Tapra bills only once)
 function getFillers() {
