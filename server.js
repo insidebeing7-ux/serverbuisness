@@ -1,26 +1,30 @@
-const AI_URL = process.env.AI_SERVICE_URL; // e.g. https://relay-ai.onrender.com
-const AI_KEY = process.env.AI_SERVICE_KEY;
 const express = require('express');
 const multer = require('multer');
-const { spawn } = require('child_process');
 const path = require('path');
+const crypto = require('crypto');                          // ← NEW (replaces child_process)
 
 const PORT = process.env.PORT || 3000;
-const PYTHON = process.env.PYTHON_BIN || 'python3';
-const AI_SCRIPT = path.join(__dirname, 'aibusinessai.py'); // rename here if your file has another name
-const MAX_KNOWLEDGE_CHARS = 30000; // how much file text is sent to the AI
-const AI_TIMEOUT_MS = 90000;
+const AI_URL = process.env.AI_SERVICE_URL;                 // ← MOVED here
+const AI_KEY = process.env.AI_SERVICE_KEY;                 // ← MOVED here
+const VOICE = process.env.VOICE || 'youssef';              // ← NEW
+const MAX_KNOWLEDGE_CHARS = 30000;
+const SESSION_TTL_MS = 60 * 60 * 1000;                     // ← NEW
+// REMOVED: spawn, PYTHON, AI_SCRIPT, AI_TIMEOUT_MS
 
-const app = express();
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 5 }
 });
 
-// Serves the front end from /public
-app.use(express.static(path.join(__dirname, 'public')));
+// In-memory call sessions                                   // ← NEW (start)
+const sessions = new Map();
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, s] of sessions) if (now - s.last > SESSION_TTL_MS) sessions.delete(id);
+}, 5 * 60 * 1000).unref();                                   // ← NEW (end)
 
-app.get('/health', (req, res) => res.send('ok'));
+app.use(express.static(path.join(__dirname, 'public')));     // existing
+app.get('/health', (req, res) => res.send('ok'));            // existing
 
 // Turn an uploaded file into plain text for the AI
 async function fileToText(file) {
@@ -37,53 +41,90 @@ async function fileToText(file) {
   return ''; // other types (docx, xlsx...) are skipped for now
 }
 
+async function aiPost(route, body, isForm) {                 // ← NEW (start)
+  const headers = { 'x-api-key': AI_KEY };
+  if (!isForm) headers['Content-Type'] = 'application/json';
+  const r = await fetch(AI_URL + route, {
+    method: 'POST',
+    headers,
+    body: isForm ? body : JSON.stringify(body),
+    signal: AbortSignal.timeout(60000)
+  });
+  if (!r.ok) throw new Error(`${route} failed (${r.status})`);
+  return r;
+}
+
+async function reply(session, message) {
+  const r = await aiPost('/chat', {
+    prompt: session.prompt,
+    knowledge: session.knowledge,
+    history: session.history,
+    message
+  });
+  const text = String((await r.json()).reply || '').trim();
+  if (!text) throw new Error('The AI returned no text.');
+  session.history.push({ role: 'user', content: message });
+  session.history.push({ role: 'assistant', content: text });
+  session.history = session.history.slice(-12);
+  session.last = Date.now();
+  return text;
+}
+
+async function speak(text) {
+  const r = await aiPost('/speak', { text, voice: VOICE });
+  return Buffer.from(await r.arrayBuffer()).toString('base64');
+}                                                            // ← NEW (end)
+
 // The front end posts here: phone, prompt and files
-app.post('/api/call', upload.array('files', 5), async (req, res) => {
-  const phone = String(req.body.phone || '').trim();
-  const prompt = String(req.body.prompt || '').trim();
-
-  if (!/^\+\d{1,3}\s?\d{6,14}$/.test(phone)) {
-    return res.status(400).json({ error: 'Invalid phone number.' });
-  }
-  if (!prompt || prompt.length > 2000) {
-    return res.status(400).json({ error: 'The prompt is required (max 2000 characters).' });
-  }
-
-  // Build the knowledge text from the uploaded files
-  let knowledge = '';
-  for (const file of req.files || []) {
-    const text = await fileToText(file);
-    if (text) knowledge += `--- FILE: ${file.originalname} ---\n${text}\n\n`;
-  }
-  knowledge = knowledge.slice(0, MAX_KNOWLEDGE_CHARS);
-
-    const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90000);
-  res.on('close', () => { if (!res.writableEnded) controller.abort(); });
-
+// Press "Call": store prompt + files, AI greets the client
+app.post('/api/start', upload.array('files', 5), async (req, res) => {
   try {
-    const aiRes = await fetch(`${AI_URL}/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': AI_KEY },
-      body: JSON.stringify({ phone, prompt, knowledge }),
-      signal: controller.signal
-    });
-    if (!aiRes.ok || !aiRes.body) {
-      return res.status(502).json({ error: 'The AI request failed.' });
+    const prompt = String(req.body.prompt || '').trim();
+    if (!prompt || prompt.length > 2000) {
+      return res.status(400).json({ error: 'The prompt is required (max 2000 characters).' });
     }
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('X-Accel-Buffering', 'no');
-    for await (const chunk of aiRes.body) res.write(chunk);
-    res.end();
+    let knowledge = '';
+    for (const file of req.files || []) {
+      const text = await fileToText(file);
+      if (text) knowledge += `--- FILE: ${file.originalname} ---\n${text}\n\n`;
+    }
+    knowledge = knowledge.slice(0, MAX_KNOWLEDGE_CHARS);
+
+    const session = { prompt, knowledge, history: [], last: Date.now() };
+    const text = await reply(session, '[The call just connected. Greet the client and begin.]');
+    const audio = await speak(text);
+
+    const sid = crypto.randomUUID();
+    sessions.set(sid, session);
+    res.json({ sid, reply: text, audio });
   } catch (err) {
-    console.error('AI service error:', err.message);
-    if (!res.headersSent) res.status(502).json({ error: 'The AI request failed.' });
-    else res.end('\n\n[The AI stopped unexpectedly.]');
-   } finally {
-    clearTimeout(timer);
+    console.error('start error:', err.message);
+    res.status(502).json({ error: 'Could not start the call.' });
   }
-});   // <-- closes app.post('/api/call', ...)
+});
+
+// Every time the person finishes talking
+app.post('/api/turn', upload.single('audio'), async (req, res) => {
+  try {
+    const session = sessions.get(String(req.body.sid || ''));
+    if (!session) return res.status(404).json({ error: 'Call not found. Please start again.' });
+    if (!req.file) return res.status(400).json({ error: 'No audio received.' });
+
+    const fd = new FormData();
+    fd.append('audio', new Blob([req.file.buffer], { type: req.file.mimetype }),
+      req.file.originalname || 'speech.webm');
+    const t = await aiPost('/transcribe', fd, true);
+    const heard = String((await t.json()).text || '').trim();
+    if (heard.length < 2) return res.json({ heard: '', reply: '', audio: '' });
+
+    const text = await reply(session, heard);
+    const audio = await speak(text);
+    res.json({ heard, reply: text, audio });
+  } catch (err) {
+    console.error('turn error:', err.message);
+    res.status(502).json({ error: 'The AI request failed.' });
+  }
+});
 
 // Upload or other request errors
 app.use((err, req, res, next) => {
