@@ -10,6 +10,10 @@ const VOICE = process.env.VOICE || 'youssef';
 const MAX_KNOWLEDGE_CHARS = 30000;
 const SESSION_TTL_MS = 60 * 60 * 1000;
 
+// Keep-alive: Render sets RENDER_EXTERNAL_URL automatically on web services
+const SELF_URL = process.env.SELF_URL || process.env.RENDER_EXTERNAL_URL;
+const PING_MS = 10 * 60 * 1000; // every 10 minutes (Render sleeps after ~15)
+
 const app = express();
 
 // Allow the page hosted on Cloudflare to call this server
@@ -140,4 +144,20 @@ app.use((err, req, res, next) => {
   res.status(400).json({ error: err.message });
 });
 
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+// Ping this server and the AI service so neither goes to sleep
+function keepAlive() {
+  const targets = [SELF_URL, AI_URL]
+    .filter(Boolean)
+    .map((u) => u.replace(/\/$/, '') + '/health');
+  for (const url of targets) {
+    fetch(url, { signal: AbortSignal.timeout(60000) })
+      .then((r) => console.log('ping', url, r.status))
+      .catch((e) => console.error('ping failed', url, e.message));
+  }
+}
+
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+  keepAlive();                       // wake the AI service right at startup
+  setInterval(keepAlive, PING_MS);   // then every 10 minutes
+});
