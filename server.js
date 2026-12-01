@@ -18,6 +18,15 @@ const PING_MS = 10 * 60 * 1000; // every 10 minutes (Render sleeps after ~15)
 const app = express();
 app.use(express.json({ limit: '50kb' }));          // NEW: read JSON bodies
 
+// CORS: must come BEFORE the routes
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+
 // NEW: MySQL (Aiven) connection pool
 const pool = mysql.createPool({
   host: process.env.DB_HOST,
@@ -97,15 +106,9 @@ app.post('/api/register', async (req, res) => {
     if (err.code === 'ER_DUP_ENTRY') {
       return res.status(409).json({ error: 'This email is already registered.' });
     }
-    console.error('register error:', err.message);
+        console.error('register error:', err.message);
     res.status(500).json({ error: 'Server error. Please try again.' });
   }
-});
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  if (req.method === 'OPTIONS') return res.sendStatus(204);
-  next();
 });
 
 const upload = multer({
