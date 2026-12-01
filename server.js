@@ -138,8 +138,8 @@ app.post('/api/ask', async (req, res) => {
       return res.status(502).json({ error: 'The AI service is unavailable. Try again in a moment.' });
     }
     res.json({ reply: j.reply || '' });
-  } catch (err) {
-    console.error('ask error:', err.message);
+    } catch (err) {
+    console.error('ask error:', err.message, err.cause ? String(err.cause) : '');
     res.status(500).json({ error: 'Server error. Please try again.' });
   }
 });
