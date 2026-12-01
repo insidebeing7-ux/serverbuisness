@@ -2,6 +2,7 @@ const express = require('express');
 const multer = require('multer');
 const path = require('path');
 const crypto = require('crypto');
+const mysql = require('mysql2/promise');          // NEW
 
 const PORT = process.env.PORT || 3000;
 const AI_URL = process.env.AI_SERVICE_URL;
@@ -15,9 +16,91 @@ const SELF_URL = process.env.SELF_URL || process.env.RENDER_EXTERNAL_URL;
 const PING_MS = 10 * 60 * 1000; // every 10 minutes (Render sleeps after ~15)
 
 const app = express();
+app.use(express.json({ limit: '50kb' }));          // NEW: read JSON bodies
 
-// Allow the page hosted on Cloudflare to call this server
-app.use((req, res, next) => {
+// NEW: MySQL (Aiven) connection pool
+const pool = mysql.createPool({
+  host: process.env.DB_HOST,
+  port: Number(process.env.DB_PORT || 3306),
+  user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD,
+  database: process.env.DB_NAME || 'defaultdb',
+  // Aiven requires SSL. Paste the CA certificate text into DB_CA for full verification,
+  // or leave DB_CA empty to connect with SSL without verifying the certificate.
+  ssl: process.env.DB_CA
+    ? { ca: process.env.DB_CA, rejectUnauthorized: true }
+    : { rejectUnauthorized: false },
+  waitForConnections: true,
+  connectionLimit: 5
+});
+
+async function initDb() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS businesses (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      business_name VARCHAR(150) NOT NULL,
+      owner_name VARCHAR(120) NOT NULL,
+      email VARCHAR(150) NOT NULL UNIQUE,
+      phone VARCHAR(40),
+      business_type VARCHAR(40),
+      country VARCHAR(80),
+      city VARCHAR(80),
+      address VARCHAR(255),
+      tax_id VARCHAR(60),
+      currency CHAR(3) NOT NULL DEFAULT 'USD',
+      employees INT NOT NULL DEFAULT 1,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) CHARACTER SET utf8mb4
+  `);
+  console.log('MySQL ready');
+}
+
+// NEW: register a business
+app.post('/api/register', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const clean = (v, max) => String(v ?? '').trim().slice(0, max);
+
+    const row = {
+      business_name: clean(b.business_name, 150),
+      owner_name: clean(b.owner_name, 120),
+      email: clean(b.email, 150).toLowerCase(),
+      phone: clean(b.phone, 40),
+      business_type: clean(b.business_type, 40),
+      country: clean(b.country, 80),
+      city: clean(b.city, 80),
+      address: clean(b.address, 255),
+      tax_id: clean(b.tax_id, 60),
+      currency: clean(b.currency, 3).toUpperCase(),
+      employees: Math.max(0, parseInt(b.employees, 10) || 0)
+    };
+
+    if (!row.business_name || !row.owner_name) {
+      return res.status(400).json({ error: 'Business name and owner name are required.' });
+    }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(row.email)) {
+      return res.status(400).json({ error: 'Please enter a valid email.' });
+    }
+    if (!/^[A-Z]{3}$/.test(row.currency)) {
+      return res.status(400).json({ error: 'Currency must be a 3-letter code, like USD or TND.' });
+    }
+
+    const [result] = await pool.execute(
+      `INSERT INTO businesses
+       (business_name, owner_name, email, phone, business_type, country, city, address, tax_id, currency, employees)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      [row.business_name, row.owner_name, row.email, row.phone, row.business_type,
+       row.country, row.city, row.address, row.tax_id, row.currency, row.employees]
+    );
+    res.json({ ok: true, id: result.insertId });
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'This email is already registered.' });
+    }
+    console.error('register error:', err.message);
+    res.status(500).json({ error: 'Server error. Please try again.' });
+  }
+});
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -192,9 +275,9 @@ function keepAlive() {
       .catch((e) => console.error('ping failed', url, e.message));
   }
 }
-
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
+  initDb().catch((e) => console.error('MySQL init failed:', e.message));   // NEW
   keepAlive();                       // wake the AI service right at startup
   setInterval(keepAlive, PING_MS);   // then every 10 minutes
   // generate the "one moment" fillers now, so they are ready before the first call
