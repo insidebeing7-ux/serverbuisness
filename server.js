@@ -45,7 +45,7 @@ const pool = mysql.createPool({
 
 async function initDb() {
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS businesses (
+    CREATE TABLE IF NOT EXISTS erp_businesses (
       id INT AUTO_INCREMENT PRIMARY KEY,
       business_name VARCHAR(150) NOT NULL,
       owner_name VARCHAR(120) NOT NULL,
@@ -94,8 +94,8 @@ app.post('/api/register', async (req, res) => {
       return res.status(400).json({ error: 'Currency must be a 3-letter code, like USD or TND.' });
     }
 
-    const [result] = await pool.execute(
-      `INSERT INTO businesses
+        const [result] = await pool.execute(
+      `INSERT INTO erp_businesses
        (business_name, owner_name, email, phone, business_type, country, city, address, tax_id, currency, employees)
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       [row.business_name, row.owner_name, row.email, row.phone, row.business_type,
@@ -260,6 +260,14 @@ app.post('/api/turn', upload.single('audio'), async (req, res) => {
     console.error('turn error:', err.message);
     res.status(502).json({ error: 'The AI request failed: ' + err.message });
   }
+});
+
+// Quick check that this version of the code is the one deployed
+app.get('/api/register-check', (req, res) => res.json({ ok: true, route: 'register ready' }));
+
+// Unknown routes: answer in JSON so the browser shows which path was missing
+app.use((req, res) => {
+  res.status(404).json({ error: `Route not found: ${req.method} ${req.path}` });
 });
 
 // Upload or other request errors
