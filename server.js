@@ -5,6 +5,11 @@ const PORT = process.env.PORT || 3000;
 const app = express();
 
 app.use(express.json({ limit: '50kb' }));
+app.use((req, res, next) => {
+  res.setHeader('X-Served-By', 'ledgerline-erp');
+  console.log(req.method, req.path, req.headers.origin || '');
+  next();
+});
 
 // CORS: before the routes
 app.use((req, res, next) => {
