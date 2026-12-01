@@ -3,8 +3,7 @@ const mysql = require('mysql2/promise');
 
 const PORT = process.env.PORT || 3000;
 const app = express();
-
-app.use(express.json({ limit: '50kb' }));
+app.use(express.json({ limit: '300kb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Served-By', 'ledgerline-erp');
   console.log(req.method, req.path, req.headers.origin || '');
@@ -92,7 +91,55 @@ app.post('/api/register', async (req, res) => {
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY')
       return res.status(409).json({ error: 'This email is already registered.' });
-    console.error('register error:', err.message);
+        console.error('register error:', err.message);
+    res.status(500).json({ error: 'Server error. Please try again.' });
+  }
+});
+
+const AI_URL = process.env.AI_URL;
+const AI_KEY = process.env.AI_SERVICE_KEY;
+const hits = new Map();
+
+app.post('/api/ask', async (req, res) => {
+  try {
+    if (!AI_URL || !AI_KEY) return res.status(500).json({ error: 'AI is not configured on the server.' });
+    const { reg, message, history, context } = req.body || {};
+
+    const id = parseInt(reg, 10);
+    if (!id) return res.status(401).json({ error: 'Please register first.' });
+
+    const now = Date.now();
+    const recent = (hits.get(id) || []).filter(t => now - t < 60000);
+    if (recent.length >= 10) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });
+    recent.push(now); hits.set(id, recent);
+
+    const [rows] = await pool.execute('SELECT business_name FROM erp_businesses WHERE id = ?', [id]);
+    if (!rows.length) return res.status(401).json({ error: 'Unknown business. Please register again.' });
+
+    const msg = String(message ?? '').trim().slice(0, 1000);
+    if (!msg) return res.status(400).json({ error: 'Type a question first.' });
+
+    const r = await fetch(AI_URL + '/erp-chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': AI_KEY },
+      body: JSON.stringify({
+        company: rows[0].business_name,
+        data: String(context ?? '').slice(0, 200000),
+        history: Array.isArray(history)
+          ? history.slice(-12).map(m => ({ role: m.role, content: String(m.content ?? '').slice(0, 2000) }))
+          : [],
+        message: msg
+      }),
+      signal: AbortSignal.timeout(60000)
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      console.error('AI error:', r.status, JSON.stringify(j).slice(0, 300));
+      return res.status(502).json({ error: 'The AI service is unavailable. Try again in a moment.' });
+    }
+    res.json({ reply: j.reply || '' });
+  } catch (err) {
+    console.error('ask error:', err.message);
     res.status(500).json({ error: 'Server error. Please try again.' });
   }
 });
