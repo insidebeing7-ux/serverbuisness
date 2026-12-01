@@ -55,7 +55,11 @@ async function initDb() {
 
 app.get('/health', (req, res) => res.send('ok'));
 app.get('/api/register-check', (req, res) => res.json({ ok: true, route: 'register ready' }));
-
+app.get('/api/ai-check', (req, res) => res.json({
+  ai_url_set: !!process.env.AI_URL,
+  ai_key_set: !!process.env.AI_SERVICE_KEY,
+  ai_url: process.env.AI_URL || null
+}));
 app.post('/api/register', async (req, res) => {
   try {
     const b = req.body || {};
