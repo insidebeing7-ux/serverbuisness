@@ -197,7 +197,51 @@ app.post('/api/agent', async (req, res) => {
   }
 });
 
-// NEW: paste the whole `app.post('/api/import', ...)` route from my previous message here
+app.post('/api/import', async (req, res) => {
+  try {
+    if (!AI_URL || !AI_KEY) return res.status(500).json({ error: 'AI is not configured on the server.' });
+    const { reg, message, pages, tables, text, filename, part } = req.body || {};
+
+    const id = parseInt(reg, 10);
+    if (!id) return res.status(401).json({ error: 'Please register first.' });
+
+    const now = Date.now();
+    const recent = (hits.get(id) || []).filter(t => now - t < 60000);
+    if (recent.length >= 10) return res.status(429).json({ error: 'Too many requests. Wait a minute.' });
+    recent.push(now); hits.set(id, recent);
+
+    const [rows] = await pool.execute('SELECT business_name FROM erp_businesses WHERE id = ?', [id]);
+    if (!rows.length) return res.status(401).json({ error: 'Unknown business. Please register again.' });
+
+    const r = await fetch(AI_URL + '/erp-import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': AI_KEY },
+      body: JSON.stringify({
+        company: rows[0].business_name,
+        pages: String(pages ?? '[]').slice(0, 60000),
+        tables: String(tables ?? '[]').slice(0, 60000),
+        text: String(text ?? '').slice(0, 20000),
+        filename: String(filename ?? '').slice(0, 150),
+        part: String(part ?? '1/1').slice(0, 10),
+        message: String(message ?? '').slice(0, 500)
+      }),
+      signal: AbortSignal.timeout(110000)
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      console.error('Import error:', r.status, JSON.stringify(j).slice(0, 300));
+      return res.status(502).json({ error: 'The AI service is unavailable. Try again in a moment.' });
+    }
+    res.json({
+      reply: String(j.reply ?? ''),
+      sheets: Array.isArray(j.sheets) ? j.sheets.slice(0, 30) : [],
+      actions: Array.isArray(j.actions) ? j.actions.slice(0, 40) : []
+    });
+  } catch (err) {
+    console.error('import error:', err.message, err.cause ? String(err.cause) : '');
+    res.status(500).json({ error: 'Server error. Please try again.' });
+  }
+});
 
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
