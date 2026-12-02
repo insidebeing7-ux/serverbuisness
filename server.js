@@ -3,7 +3,7 @@ const mysql = require('mysql2/promise');
 
 const PORT = process.env.PORT || 3000;
 const app = express();
-app.use(express.json({ limit: '300kb' }));
+app.use(express.json({ limit: '2mb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Served-By', 'ledgerline-erp');
   console.log(req.method, req.path, req.headers.origin || '');
@@ -148,8 +148,53 @@ app.post('/api/ask', async (req, res) => {
   }
 });
 
-app.use((req, res) => {
-  res.status(404).json({ error: `Route not found: ${req.method} ${req.path}` });
+app.post('/api/agent', async (req, res) => {
+  try {
+    if (!AI_URL || !AI_KEY) return res.status(500).json({ error: 'AI is not configured on the server.' });
+    const { reg, message, history, pages, data, page } = req.body || {};
+
+    const id = parseInt(reg, 10);
+    if (!id) return res.status(401).json({ error: 'Please register first.' });
+
+    const now = Date.now();
+    const recent = (hits.get(id) || []).filter(t => now - t < 60000);
+    if (recent.length >= 10) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });
+    recent.push(now); hits.set(id, recent);
+
+    const [rows] = await pool.execute('SELECT business_name FROM erp_businesses WHERE id = ?', [id]);
+    if (!rows.length) return res.status(401).json({ error: 'Unknown business. Please register again.' });
+
+    const msg = String(message ?? '').trim().slice(0, 2000);
+    if (!msg) return res.status(400).json({ error: 'Type a message first.' });
+
+    const r = await fetch(AI_URL + '/erp-agent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': AI_KEY },
+      body: JSON.stringify({
+        company: rows[0].business_name,
+        pages: String(pages ?? '[]').slice(0, 60000),
+        data: String(data ?? '{}').slice(0, 200000),
+        page: String(page ?? '').slice(0, 100),
+        history: Array.isArray(history)
+          ? history.slice(-12).map(m => ({ role: m.role, content: String(m.content ?? '').slice(0, 2000) }))
+          : [],
+        message: msg
+      }),
+      signal: AbortSignal.timeout(90000)
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      console.error('Agent error:', r.status, JSON.stringify(j).slice(0, 300));
+      return res.status(502).json({ error: 'The AI service is unavailable. Try again in a moment.' });
+    }
+    res.json({
+      reply: String(j.reply ?? ''),
+      actions: Array.isArray(j.actions) ? j.actions.slice(0, 40) : []
+    });
+  } catch (err) {
+    console.error('agent error:', err.message, err.cause ? String(err.cause) : '');
+    res.status(500).json({ error: 'Server error. Please try again.' });
+  }
 });
 
 app.listen(PORT, () => {
