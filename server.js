@@ -187,7 +187,7 @@ app.post('/api/agent', async (req, res) => {
       console.error('Agent error:', r.status, JSON.stringify(j).slice(0, 300));
       return res.status(502).json({ error: 'The AI service is unavailable. Try again in a moment.' });
     }
-    res.json({
+        res.json({
       reply: String(j.reply ?? ''),
       actions: Array.isArray(j.actions) ? j.actions.slice(0, 40) : []
     });
@@ -196,6 +196,8 @@ app.post('/api/agent', async (req, res) => {
     res.status(500).json({ error: 'Server error. Please try again.' });
   }
 });
+
+// NEW: paste the whole `app.post('/api/import', ...)` route from my previous message here
 
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
