@@ -1,3 +1,4 @@
+const bcrypt = require('bcryptjs');
 const express = require('express');
 const mysql = require('mysql2/promise');
 const crypto = require('crypto');
