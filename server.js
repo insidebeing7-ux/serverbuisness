@@ -1,5 +1,21 @@
 const express = require('express');
 const mysql = require('mysql2/promise');
+const crypto = require('crypto');
+const scrypt = require('util').promisify(crypto.scrypt);
+
+async function hashPassword(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = await scrypt(pw, salt, 64);
+  return salt + ':' + hash.toString('hex');
+}
+async function checkPassword(pw, stored) {
+  const [salt, hex] = String(stored || '').split(':');
+  if (!salt || !hex) return false;
+  const hash = await scrypt(pw, salt, 64);
+  const saved = Buffer.from(hex, 'hex');
+  return saved.length === hash.length && crypto.timingSafeEqual(saved, hash);
+}
+const validPassword = pw => pw.length >= 8 && pw.length <= 100;
 
 const PORT = process.env.PORT || 3000;
 const app = express();
@@ -50,6 +66,11 @@ async function initDb() {
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
+  try {
+    await pool.query('ALTER TABLE erp_businesses ADD COLUMN password_hash VARCHAR(200) NULL');
+  } catch (e) {
+    if (e.code !== 'ER_DUP_FIELDNAME') throw e;
+  }
   console.log('MySQL ready');
 }
 
@@ -84,18 +105,82 @@ app.post('/api/register', async (req, res) => {
     if (!/^[A-Z]{3}$/.test(row.currency))
       return res.status(400).json({ error: 'Currency must be a 3-letter code, like USD or TND.' });
 
+    const password = String(b.password ?? '');
+    if (!validPassword(password))
+      return res.status(400).json({ error: 'Password must be 8 to 100 characters.' });
+    const passwordHash = await hashPassword(password);
+
     const [result] = await pool.execute(
       `INSERT INTO erp_businesses
-       (business_name, owner_name, email, phone, business_type, country, city, address, tax_id, currency, employees)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+       (business_name, owner_name, email, phone, business_type, country, city, address, tax_id, currency, employees, password_hash)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       [row.business_name, row.owner_name, row.email, row.phone, row.business_type,
-       row.country, row.city, row.address, row.tax_id, row.currency, row.employees]
+       row.country, row.city, row.address, row.tax_id, row.currency, row.employees, passwordHash]
     );
     res.json({ ok: true, id: result.insertId });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY')
       return res.status(409).json({ error: 'This email is already registered.' });
         console.error('register error:', err.message);
+    res.status(500).json({ error: 'Server error. Please try again.' });
+  }
+});
+
+const authHits = new Map();
+function tooMany(key) {
+  const now = Date.now();
+  const recent = (authHits.get(key) || []).filter(t => now - t < 60000);
+  recent.push(now); authHits.set(key, recent);
+  return recent.length > 5;
+}
+
+app.post('/api/login', async (req, res) => {
+  try {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '').slice(0, 100);
+    if (tooMany('login:' + email)) return res.status(429).json({ error: 'Too many tries. Wait a minute.' });
+    const [rows] = await pool.execute('SELECT * FROM erp_businesses WHERE email = ?', [email]);
+    const u = rows[0];
+    if (!u || !(await checkPassword(password, u.password_hash)))
+      return res.status(401).json({ error: 'Wrong email or password.' });
+    res.json({ ok: true, business: {
+      id: u.id, business_name: u.business_name, currency: u.currency, business_type: u.business_type,
+      country: u.country, city: u.city, employees: u.employees
+    } });
+  } catch (err) {
+    console.error('login error:', err.message);
+    res.status(500).json({ error: 'Server error. Please try again.' });
+  }
+});
+
+app.post('/api/account-status', async (req, res) => {
+  try {
+    const id = parseInt(req.body?.reg, 10) || 0;
+    const [rows] = await pool.execute('SELECT password_hash FROM erp_businesses WHERE id = ?', [id]);
+    res.json({ hasPassword: !!rows[0]?.password_hash });
+  } catch (err) {
+    console.error('status error:', err.message);
+    res.status(500).json({ error: 'Server error. Please try again.' });
+  }
+});
+
+app.post('/api/set-password', async (req, res) => {
+  try {
+    const id = parseInt(req.body?.reg, 10) || 0;
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const current = String(req.body?.current ?? '').slice(0, 100);
+    const password = String(req.body?.password ?? '');
+    if (tooMany('pw:' + id)) return res.status(429).json({ error: 'Too many tries. Wait a minute.' });
+    if (!validPassword(password)) return res.status(400).json({ error: 'Password must be 8 to 100 characters.' });
+    const [rows] = await pool.execute(
+      'SELECT password_hash FROM erp_businesses WHERE id = ? AND email = ?', [id, email]);
+    if (!rows.length) return res.status(401).json({ error: 'The email does not match this account.' });
+    if (rows[0].password_hash && !(await checkPassword(current, rows[0].password_hash)))
+      return res.status(401).json({ error: 'Current password is wrong.' });
+    await pool.execute('UPDATE erp_businesses SET password_hash = ? WHERE id = ?', [await hashPassword(password), id]);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('password error:', err.message);
     res.status(500).json({ error: 'Server error. Please try again.' });
   }
 });
