@@ -9,7 +9,14 @@ async function hashPassword(pw) {
   return salt + ':' + hash.toString('hex');
 }
 async function checkPassword(pw, stored) {
-  const [salt, hex] = String(stored || '').split(':');
+  const s = String(stored || '');
+  if (s.startsWith('plain:')) {
+    // manually-set password via SQL (admin convenience) — compared safely, not by ==
+    const a = Buffer.from(pw);
+    const b = Buffer.from(s.slice(6));
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  const [salt, hex] = s.split(':');
   if (!salt || !hex) return false;
   const hash = await scrypt(pw, salt, 64);
   const saved = Buffer.from(hex, 'hex');
