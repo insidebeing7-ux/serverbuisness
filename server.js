@@ -453,7 +453,16 @@ app.post('/api/admin/set-active', requireAdmin, async (req, res) => {
     res.status(500).json({ error: 'Server error.' });
   }
 });
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+// TEMPORARY: remove after debugging
+app.get('/api/db-check', async (req, res) => {
+  try {
+    const [[d]] = await pool.query('SELECT DATABASE() AS db');
+    const [[a]] = await pool.query(
+      "SELECT COUNT(*) AS n, MAX(is_admin) AS is_admin, MAX(active) AS active, MAX(LEFT(password_hash, 6)) AS hash_start, MAX(CHAR_LENGTH(password_hash)) AS hash_len FROM erp_businesses WHERE email = 'admin@gmail.com'");
+    res.json({ db: d.db, admin_row: a });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.listen(PORT, () => {  console.log(`Server running on port ${PORT}`);
   initDb().catch((e) => console.error('MySQL init failed:', e.message));
 });
