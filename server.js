@@ -28,6 +28,8 @@ const PORT = process.env.PORT || 3000;
 const SESSION_SECRET = process.env.SESSION_SECRET;
 if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
   console.error('SESSION_SECRET (32+ characters) is required');
+  console.error('Length found:', (SESSION_SECRET || '').length);
+  console.error('Similar names:', JSON.stringify(Object.keys(process.env).filter(k => /sess|secret/i.test(k))));
   process.exit(1);
 }
 const app = express();
