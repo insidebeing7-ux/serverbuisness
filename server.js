@@ -238,8 +238,12 @@ app.post('/api/set-password', requireAuth, async (req, res) => {
 
 const AI_URL = process.env.AI_URL;
 const AI_KEY = process.env.AI_SERVICE_KEY;
-const hits = new Map();
-
+app.get('/api/register-check', (req, res) => res.json({ ok: true, route: 'register ready' }));
+app.get('/api/ai-check', (req, res) => res.json({
+  ai_url_set: !!process.env.AI_URL,
+  ai_key_set: !!process.env.AI_SERVICE_KEY,
+  ai_url: process.env.AI_URL || null
+}));
 app.post('/api/ask', requireAuth, async (req, res) => {
   try {
     if (!AI_URL || !AI_KEY) return res.status(500).json({ error: 'AI is not configured on the server.' });
@@ -280,21 +284,16 @@ app.post('/api/ask', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/agent', async (req, res) => {
+app.post('/api/agent', requireAuth, async (req, res) => {
   try {
     if (!AI_URL || !AI_KEY) return res.status(500).json({ error: 'AI is not configured on the server.' });
-    const { reg, message, history, pages, data, page } = req.body || {};
+    const { message, history, pages, data, page } = req.body || {};
+    const id = req.accountId;
 
-    const id = parseInt(reg, 10);
-    if (!id) return res.status(401).json({ error: 'Please register first.' });
-
-    const now = Date.now();
-    const recent = (hits.get(id) || []).filter(t => now - t < 60000);
-    if (recent.length >= 30) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });
-    recent.push(now); hits.set(id, recent);
+    if (tooMany('ai:' + id, 30)) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });
 
     const [rows] = await pool.execute('SELECT business_name, active FROM erp_businesses WHERE id = ?', [id]);
-    if (!rows.length) return res.status(401).json({ error: 'Unknown business. Please register again.' });
+    if (!rows.length) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
     if (!rows[0].active) return res.status(403).json({ code: 'PENDING', error: 'Your account is not activated yet. Contact insidebeing7@gmail.com.' });
 
     const msg = String(message ?? '').trim().slice(0, 2000);
@@ -330,20 +329,17 @@ app.post('/api/agent', async (req, res) => {
   }
 });
 
-app.post('/api/import', async (req, res) => {
+app.post('/api/import', requireAuth, async (req, res) => {
   try {
     if (!AI_URL || !AI_KEY) return res.status(500).json({ error: 'AI is not configured on the server.' });
-    const { reg, message, pages, tables, text, filename, part } = req.body || {};
+    const { message, pages, tables, text, filename, part } = req.body || {};
+    const id = req.accountId;
 
-    const id = parseInt(reg, 10);
-    if (!id) return res.status(401).json({ error: 'Please register first.' });
+    if (tooMany('ai:' + id, 30)) return res.status(429).json({ error: 'Too many requests. Wait a minute.' });
 
-    const now = Date.now();
-    const recent = (hits.get(id) || []).filter(t => now - t < 60000);
-    if (recent.length >= 30) return res.status(429).json({ error: 'Too many requests. Wait a minute.' });    recent.push(now); hits.set(id, recent);
-
-    const [rows] = await pool.execute('SELECT business_name FROM erp_businesses WHERE id = ?', [id]);
-    if (!rows.length) return res.status(401).json({ error: 'Unknown business. Please register again.' });
+    const [rows] = await pool.execute('SELECT business_name, active FROM erp_businesses WHERE id = ?', [id]);
+    if (!rows.length) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
+    if (!rows[0].active) return res.status(403).json({ code: 'PENDING', error: 'Your account is not activated yet.' });
 
     const r = await fetch(AI_URL + '/erp-import', {
       method: 'POST',
