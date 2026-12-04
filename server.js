@@ -141,7 +141,6 @@ app.post('/api/register', async (req, res) => {
       country: clean(b.country, 80),
       city: clean(b.city, 80),
       address: clean(b.address, 255),
-      tax_id: clean(b.tax_id, 60),
       currency: 'TND'
     };
     if (!row.business_name || !row.owner_name)
@@ -156,10 +155,10 @@ app.post('/api/register', async (req, res) => {
 
     const [result] = await pool.execute(
       `INSERT INTO erp_businesses
-       (business_name, owner_name, email, phone, business_type, country, city, address, tax_id, currency, password_hash)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+       (business_name, owner_name, email, phone, business_type, country, city, address, currency, password_hash)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
       [row.business_name, row.owner_name, row.email, row.phone, row.business_type,
-       row.country, row.city, row.address, row.tax_id, row.currency, passwordHash]
+       row.country, row.city, row.address, row.currency, passwordHash]
     );
     res.json({ ok: true, id: result.insertId, active: false });
   } catch (err) {
