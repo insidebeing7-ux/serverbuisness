@@ -71,6 +71,17 @@ async function initDb() {
   } catch (e) {
     if (e.code !== 'ER_DUP_FIELDNAME') throw e;
   }
+  try {
+    await pool.query('ALTER TABLE erp_businesses ADD COLUMN active TINYINT(1) NOT NULL DEFAULT 0');
+    await pool.query('UPDATE erp_businesses SET active = 1');   // accounts that existed before this update stay active
+  } catch (e) {
+    if (e.code !== 'ER_DUP_FIELDNAME') throw e;
+  }
+  try {
+    await pool.query('ALTER TABLE erp_businesses ADD COLUMN activated_at DATETIME NULL');
+  } catch (e) {
+    if (e.code !== 'ER_DUP_FIELDNAME') throw e;
+  }
   console.log('MySQL ready');
 }
 
@@ -114,7 +125,7 @@ app.post('/api/register', async (req, res) => {
       [row.business_name, row.owner_name, row.email, row.phone, row.business_type,
        row.country, row.city, row.address, row.tax_id, row.currency, passwordHash]
     );
-    res.json({ ok: true, id: result.insertId });
+    res.json({ ok: true, id: result.insertId, active: false });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY')
       return res.status(409).json({ error: 'This email is already registered.' });
@@ -140,6 +151,8 @@ app.post('/api/login', async (req, res) => {
     const u = rows[0];
     if (!u || !(await checkPassword(password, u.password_hash)))
       return res.status(401).json({ error: 'Wrong email or password.' });
+    if (!u.active)
+      return res.status(403).json({ code: 'PENDING', error: 'Your account is waiting for activation. Contact insidebeing7@gmail.com.' });
     res.json({ ok: true, business: {
       id: u.id, business_name: u.business_name, currency: u.currency, business_type: u.business_type,
       country: u.country, city: u.city
@@ -239,11 +252,12 @@ app.post('/api/agent', async (req, res) => {
 
     const now = Date.now();
     const recent = (hits.get(id) || []).filter(t => now - t < 60000);
-    if (recent.length >= 10) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });
+    if (recent.length >= 30) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });
     recent.push(now); hits.set(id, recent);
 
-    const [rows] = await pool.execute('SELECT business_name FROM erp_businesses WHERE id = ?', [id]);
+    const [rows] = await pool.execute('SELECT business_name, active FROM erp_businesses WHERE id = ?', [id]);
     if (!rows.length) return res.status(401).json({ error: 'Unknown business. Please register again.' });
+    if (!rows[0].active) return res.status(403).json({ code: 'PENDING', error: 'Your account is not activated yet. Contact insidebeing7@gmail.com.' });
 
     const msg = String(message ?? '').trim().slice(0, 2000);
     if (!msg) return res.status(400).json({ error: 'Type a message first.' });
@@ -320,6 +334,23 @@ app.post('/api/import', async (req, res) => {
   } catch (err) {
     console.error('import error:', err.message, err.cause ? String(err.cause) : '');
     res.status(500).json({ error: 'Server error. Please try again.' });
+  }
+});
+
+const ADMIN_KEY = process.env.ADMIN_KEY;
+app.post('/api/admin/activate', async (req, res) => {
+  try {
+    if (!ADMIN_KEY || req.headers['x-admin-key'] !== ADMIN_KEY)
+      return res.status(401).json({ error: 'Unauthorized' });
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const on = req.body?.active === false ? 0 : 1;
+    const [r] = await pool.execute(
+      'UPDATE erp_businesses SET active = ?, activated_at = IF(? = 1, NOW(), NULL) WHERE email = ?', [on, on, email]);
+    if (!r.affectedRows) return res.status(404).json({ error: 'No account with this email.' });
+    res.json({ ok: true, email, active: !!on });
+  } catch (err) {
+    console.error('activate error:', err.message);
+    res.status(500).json({ error: 'Server error.' });
   }
 });
 
