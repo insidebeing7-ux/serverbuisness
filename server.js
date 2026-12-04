@@ -18,8 +18,40 @@ async function checkPassword(pw, stored) {
 const validPassword = pw => pw.length >= 8 && pw.length <= 100;
 
 const PORT = process.env.PORT || 3000;
+const SESSION_SECRET = process.env.SESSION_SECRET;
+if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
+  console.error('SESSION_SECRET (32+ characters) is required');
+  process.exit(1);
+}
 const app = express();
+app.set('trust proxy', 1);                     // Render: real client IP in req.ip
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  next();
+});
 app.use(express.json({ limit: '2mb' }));
+
+function makeToken(id) {
+  const body = `${id}.${Date.now() + 7 * 24 * 3600 * 1000}`;       // valid 7 days
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('hex');
+  return `${body}.${sig}`;
+}
+function requireAuth(req, res, next) {
+  const h = String(req.headers.authorization || '');
+  const [id, exp, sig] = h.startsWith('Bearer ') ? h.slice(7).split('.') : [];
+  if (id && exp && sig) {
+    const want = crypto.createHmac('sha256', SESSION_SECRET).update(`${id}.${exp}`).digest('hex');
+    const a = Buffer.from(sig), b = Buffer.from(want);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b) && Number(exp) > Date.now()) {
+      req.accountId = parseInt(id, 10);
+      return next();
+    }
+  }
+  res.status(401).json({ code: 'AUTH', error: 'Please log in again.' });
+}
 app.use((req, res, next) => {
   res.setHeader('X-Served-By', 'ledgerline-erp');
   console.log(req.method, req.path, req.headers.origin || '');
@@ -28,9 +60,14 @@ app.use((req, res, next) => {
 
 // CORS: before the routes
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const ALLOWED = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+  const origin = req.headers.origin;
+  if (origin && ALLOWED.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
@@ -41,9 +78,7 @@ const pool = mysql.createPool({
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME || 'defaultdb',
-  ssl: process.env.DB_CA
-    ? { ca: process.env.DB_CA, rejectUnauthorized: true }
-    : { rejectUnauthorized: false },
+  ssl: { ca: process.env.DB_CA, rejectUnauthorized: true },
   waitForConnections: true,
   connectionLimit: 5
 });
@@ -94,6 +129,7 @@ app.get('/api/ai-check', (req, res) => res.json({
 }));
 app.post('/api/register', async (req, res) => {
   try {
+    if (tooMany('reg:' + req.ip, 5, 3600000)) return res.status(429).json({ error: 'Too many registrations. Try later.' });
     const b = req.body || {};
     const clean = (v, max) => String(v ?? '').trim().slice(0, max);
     const row = {
@@ -135,25 +171,33 @@ app.post('/api/register', async (req, res) => {
 });
 
 const authHits = new Map();
-function tooMany(key) {
+function tooMany(key, max = 5, windowMs = 60000) {
   const now = Date.now();
-  const recent = (authHits.get(key) || []).filter(t => now - t < 60000);
+  const recent = (authHits.get(key) || []).filter(t => now - t < windowMs);
   recent.push(now); authHits.set(key, recent);
-  return recent.length > 5;
+  return recent.length > max;
 }
+setInterval(() => {                      // free memory
+  const now = Date.now();
+  for (const [k, v] of authHits) if (!v.some(t => now - t < 3600000)) authHits.delete(k);
+}, 600000).unref();
+let DUMMY_HASH = null;
+hashPassword('dummy-password').then(h => { DUMMY_HASH = h; });
 
 app.post('/api/login', async (req, res) => {
   try {
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '').slice(0, 100);
-    if (tooMany('login:' + email)) return res.status(429).json({ error: 'Too many tries. Wait a minute.' });
+    if (tooMany('login-ip:' + req.ip, 20) || tooMany('login:' + email))
+      return res.status(429).json({ error: 'Too many tries. Wait a minute.' });
     const [rows] = await pool.execute('SELECT * FROM erp_businesses WHERE email = ?', [email]);
     const u = rows[0];
-    if (!u || !(await checkPassword(password, u.password_hash)))
+    const passOk = await checkPassword(password, u ? u.password_hash : DUMMY_HASH);  // same time for unknown emails
+    if (!u || !passOk)
       return res.status(401).json({ error: 'Wrong email or password.' });
     if (!u.active)
       return res.status(403).json({ code: 'PENDING', error: 'Your account is waiting for activation. Contact insidebeing7@gmail.com.' });
-    res.json({ ok: true, business: {
+        res.json({ ok: true, token: makeToken(u.id), business: {
       id: u.id, business_name: u.business_name, currency: u.currency, business_type: u.business_type,
       country: u.country, city: u.city
     } });
@@ -163,9 +207,9 @@ app.post('/api/login', async (req, res) => {
   }
 });
 
-app.post('/api/account-status', async (req, res) => {
+app.post('/api/account-status', requireAuth, async (req, res) => {
   try {
-    const id = parseInt(req.body?.reg, 10) || 0;
+    const id = req.accountId;
     const [rows] = await pool.execute('SELECT password_hash FROM erp_businesses WHERE id = ?', [id]);
     res.json({ hasPassword: !!rows[0]?.password_hash });
   } catch (err) {
@@ -174,18 +218,16 @@ app.post('/api/account-status', async (req, res) => {
   }
 });
 
-app.post('/api/set-password', async (req, res) => {
+app.post('/api/set-password', requireAuth, async (req, res) => {
   try {
-    const id = parseInt(req.body?.reg, 10) || 0;
-    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const id = req.accountId;
     const current = String(req.body?.current ?? '').slice(0, 100);
     const password = String(req.body?.password ?? '');
     if (tooMany('pw:' + id)) return res.status(429).json({ error: 'Too many tries. Wait a minute.' });
     if (!validPassword(password)) return res.status(400).json({ error: 'Password must be 8 to 100 characters.' });
-    const [rows] = await pool.execute(
-      'SELECT password_hash FROM erp_businesses WHERE id = ? AND email = ?', [id, email]);
-    if (!rows.length) return res.status(401).json({ error: 'The email does not match this account.' });
-    if (rows[0].password_hash && !(await checkPassword(current, rows[0].password_hash)))
+    const [rows] = await pool.execute('SELECT password_hash FROM erp_businesses WHERE id = ?', [id]);
+    if (!rows.length) return res.status(401).json({ error: 'Unknown account.' });
+    if (!(await checkPassword(current, rows[0].password_hash)))
       return res.status(401).json({ error: 'Current password is wrong.' });
     await pool.execute('UPDATE erp_businesses SET password_hash = ? WHERE id = ?', [await hashPassword(password), id]);
     res.json({ ok: true });
@@ -199,20 +241,17 @@ const AI_URL = process.env.AI_URL;
 const AI_KEY = process.env.AI_SERVICE_KEY;
 const hits = new Map();
 
-app.post('/api/ask', async (req, res) => {
+app.post('/api/ask', requireAuth, async (req, res) => {
   try {
     if (!AI_URL || !AI_KEY) return res.status(500).json({ error: 'AI is not configured on the server.' });
-    const { reg, message, history, context } = req.body || {};
+    const { message, history, context } = req.body || {};
+    const id = req.accountId;
 
-    const id = parseInt(reg, 10);
-    if (!id) return res.status(401).json({ error: 'Please register first.' });
+    if (tooMany('ai:' + id, 30)) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });
 
-    const now = Date.now();
-    const recent = (hits.get(id) || []).filter(t => now - t < 60000);
-    if (recent.length >= 30) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });    recent.push(now); hits.set(id, recent);
-
-    const [rows] = await pool.execute('SELECT business_name FROM erp_businesses WHERE id = ?', [id]);
-    if (!rows.length) return res.status(401).json({ error: 'Unknown business. Please register again.' });
+    const [rows] = await pool.execute('SELECT business_name, active FROM erp_businesses WHERE id = ?', [id]);
+    if (!rows.length) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
+    if (!rows[0].active) return res.status(403).json({ code: 'PENDING', error: 'Your account is not activated yet.' });
 
     const msg = String(message ?? '').trim().slice(0, 1000);
     if (!msg) return res.status(400).json({ error: 'Type a question first.' });
@@ -340,7 +379,9 @@ app.post('/api/import', async (req, res) => {
 const ADMIN_KEY = process.env.ADMIN_KEY;
 app.post('/api/admin/activate', async (req, res) => {
   try {
-    if (!ADMIN_KEY || req.headers['x-admin-key'] !== ADMIN_KEY)
+    const given = Buffer.from(String(req.headers['x-admin-key'] || ''));
+    const real = Buffer.from(ADMIN_KEY || '');
+    if (tooMany('admin:' + req.ip, 10) || !ADMIN_KEY || given.length !== real.length || !crypto.timingSafeEqual(given, real))
       return res.status(401).json({ error: 'Unauthorized' });
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const on = req.body?.active === false ? 0 : 1;
