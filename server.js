@@ -132,23 +132,10 @@ async function initDb() {
   } catch (e) {
     if (e.code !== 'ER_DUP_FIELDNAME') throw e;
   }
-  try {
+    try {
     await pool.query('ALTER TABLE erp_businesses ADD COLUMN last_login_at DATETIME NULL');
   } catch (e) {
     if (e.code !== 'ER_DUP_FIELDNAME') throw e;
-  }
-  // Create or repair the admin account from environment variables
-  if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
-    const adminHash = await hashPassword(process.env.ADMIN_PASSWORD);
-    await pool.execute(
-      `INSERT INTO erp_businesses
-         (business_name, owner_name, email, currency, password_hash, active, is_admin, activated_at)
-       VALUES ('Admin', 'Admin', ?, 'TND', ?, 1, 1, NOW())
-       ON DUPLICATE KEY UPDATE
-         password_hash = VALUES(password_hash), active = 1, is_admin = 1`,
-      [process.env.ADMIN_EMAIL.trim().toLowerCase(), adminHash]
-    );
-    console.log('Admin account ready:', process.env.ADMIN_EMAIL.trim().toLowerCase());
   }
   console.log('MySQL ready');
 }
@@ -225,8 +212,12 @@ app.post('/api/login', async (req, res) => {
     const [rows] = await pool.execute('SELECT * FROM erp_businesses WHERE email = ?', [email]);
     const u = rows[0];
     const passOk = await checkPassword(password, u ? u.password_hash : DUMMY_HASH);  // same time for unknown emails
-    if (!u || !passOk)
+     if (!u || !passOk) {
+      console.log('LOGIN FAIL', { email, userFound: !!u,
+        hashStart: u ? String(u.password_hash).slice(0, 6) : null,
+        pwLen: password.length });
       return res.status(401).json({ error: 'Wrong email or password.' });
+    }
     if (!u.active)
       return res.status(403).json({ code: 'PENDING', error: 'Your account is waiting for activation. Contact insidebeing7@gmail.com.' });
     await pool.execute('UPDATE erp_businesses SET last_login_at = NOW() WHERE id = ?', [u.id]);
