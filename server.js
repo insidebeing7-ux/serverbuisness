@@ -30,7 +30,8 @@ if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
   console.error('SESSION_SECRET (32+ characters) is required');
   console.error('Length found:', (SESSION_SECRET || '').length);
   console.error('Similar names:', JSON.stringify(Object.keys(process.env).filter(k => /sess|secret/i.test(k))));
-  process.exit(1);
+  ['DB_HOST', 'DB_PORT', 'DB_USER', 'DB_PASSWORD', 'DB_NAME', 'DB_CA', 'AI_URL', 'AI_SERVICE_KEY', 'ALLOWED_ORIGINS']
+    .forEach(k => console.error(k, process.env[k] ? 'OK' : 'MISSING'));  process.exit(1);
 }
 const app = express();
 app.set('trust proxy', 1);                     // Render: real client IP in req.ip
