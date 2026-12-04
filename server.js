@@ -256,12 +256,6 @@ app.post('/api/set-password', requireAuth, async (req, res) => {
 
 const AI_URL = process.env.AI_URL;
 const AI_KEY = process.env.AI_SERVICE_KEY;
-app.get('/api/register-check', (req, res) => res.json({ ok: true, route: 'register ready' }));
-app.get('/api/ai-check', (req, res) => res.json({
-  ai_url_set: !!process.env.AI_URL,
-  ai_key_set: !!process.env.AI_SERVICE_KEY,
-  ai_url: process.env.AI_URL || null
-}));
 app.post('/api/ask', requireAuth, async (req, res) => {
   try {
     if (!AI_URL || !AI_KEY) return res.status(500).json({ error: 'AI is not configured on the server.' });
