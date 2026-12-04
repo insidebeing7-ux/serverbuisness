@@ -95,15 +95,12 @@ app.post('/api/register', async (req, res) => {
       city: clean(b.city, 80),
       address: clean(b.address, 255),
       tax_id: clean(b.tax_id, 60),
-      currency: clean(b.currency, 3).toUpperCase(),
-      employees: Math.max(0, parseInt(b.employees, 10) || 0)
+      currency: 'TND'
     };
     if (!row.business_name || !row.owner_name)
       return res.status(400).json({ error: 'Business name and owner name are required.' });
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(row.email))
       return res.status(400).json({ error: 'Please enter a valid email.' });
-    if (!/^[A-Z]{3}$/.test(row.currency))
-      return res.status(400).json({ error: 'Currency must be a 3-letter code, like USD or TND.' });
 
     const password = String(b.password ?? '');
     if (!validPassword(password))
@@ -112,16 +109,16 @@ app.post('/api/register', async (req, res) => {
 
     const [result] = await pool.execute(
       `INSERT INTO erp_businesses
-       (business_name, owner_name, email, phone, business_type, country, city, address, tax_id, currency, employees, password_hash)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+       (business_name, owner_name, email, phone, business_type, country, city, address, tax_id, currency, password_hash)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       [row.business_name, row.owner_name, row.email, row.phone, row.business_type,
-       row.country, row.city, row.address, row.tax_id, row.currency, row.employees, passwordHash]
+       row.country, row.city, row.address, row.tax_id, row.currency, passwordHash]
     );
     res.json({ ok: true, id: result.insertId });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY')
       return res.status(409).json({ error: 'This email is already registered.' });
-        console.error('register error:', err.message);
+    console.error('register error:', err.message);
     res.status(500).json({ error: 'Server error. Please try again.' });
   }
 });
@@ -145,7 +142,7 @@ app.post('/api/login', async (req, res) => {
       return res.status(401).json({ error: 'Wrong email or password.' });
     res.json({ ok: true, business: {
       id: u.id, business_name: u.business_name, currency: u.currency, business_type: u.business_type,
-      country: u.country, city: u.city, employees: u.employees
+      country: u.country, city: u.city
     } });
   } catch (err) {
     console.error('login error:', err.message);
@@ -199,8 +196,7 @@ app.post('/api/ask', async (req, res) => {
 
     const now = Date.now();
     const recent = (hits.get(id) || []).filter(t => now - t < 60000);
-    if (recent.length >= 10) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });
-    recent.push(now); hits.set(id, recent);
+    if (recent.length >= 30) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });    recent.push(now); hits.set(id, recent);
 
     const [rows] = await pool.execute('SELECT business_name FROM erp_businesses WHERE id = ?', [id]);
     if (!rows.length) return res.status(401).json({ error: 'Unknown business. Please register again.' });
@@ -292,8 +288,7 @@ app.post('/api/import', async (req, res) => {
 
     const now = Date.now();
     const recent = (hits.get(id) || []).filter(t => now - t < 60000);
-    if (recent.length >= 10) return res.status(429).json({ error: 'Too many requests. Wait a minute.' });
-    recent.push(now); hits.set(id, recent);
+    if (recent.length >= 30) return res.status(429).json({ error: 'Too many requests. Wait a minute.' });    recent.push(now); hits.set(id, recent);
 
     const [rows] = await pool.execute('SELECT business_name FROM erp_businesses WHERE id = ?', [id]);
     if (!rows.length) return res.status(401).json({ error: 'Unknown business. Please register again.' });
