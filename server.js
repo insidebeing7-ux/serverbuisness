@@ -117,6 +117,16 @@ async function initDb() {
   } catch (e) {
     if (e.code !== 'ER_DUP_FIELDNAME') throw e;
   }
+  try {
+    await pool.query('ALTER TABLE erp_businesses ADD COLUMN is_admin TINYINT(1) NOT NULL DEFAULT 0');
+  } catch (e) {
+    if (e.code !== 'ER_DUP_FIELDNAME') throw e;
+  }
+  try {
+    await pool.query('ALTER TABLE erp_businesses ADD COLUMN last_login_at DATETIME NULL');
+  } catch (e) {
+    if (e.code !== 'ER_DUP_FIELDNAME') throw e;
+  }
   console.log('MySQL ready');
 }
 
@@ -196,7 +206,8 @@ app.post('/api/login', async (req, res) => {
       return res.status(401).json({ error: 'Wrong email or password.' });
     if (!u.active)
       return res.status(403).json({ code: 'PENDING', error: 'Your account is waiting for activation. Contact insidebeing7@gmail.com.' });
-        res.json({ ok: true, token: makeToken(u.id), business: {
+    await pool.execute('UPDATE erp_businesses SET last_login_at = NOW() WHERE id = ?', [u.id]);
+    res.json({ ok: true, token: makeToken(u.id), business: {
       id: u.id, business_name: u.business_name, currency: u.currency, business_type: u.business_type,
       country: u.country, city: u.city
     } });
@@ -389,7 +400,51 @@ app.post('/api/admin/activate', async (req, res) => {
     res.status(500).json({ error: 'Server error.' });
   }
 });
+/* ===== ADMIN PANEL (only accounts with is_admin = 1) ===== */
+function requireAdmin(req, res, next) {
+  requireAuth(req, res, async () => {
+    try {
+      const [rows] = await pool.execute('SELECT is_admin, active FROM erp_businesses WHERE id = ?', [req.accountId]);
+      if (!rows.length || !rows[0].is_admin || !rows[0].active)
+        return res.status(403).json({ error: 'Admin only.' });
+      next();
+    } catch (err) {
+      console.error('admin check error:', err.message);
+      res.status(500).json({ error: 'Server error.' });
+    }
+  });
+}
 
+app.post('/api/admin/me', requireAdmin, (req, res) => res.json({ ok: true }));
+
+app.post('/api/admin/users', requireAdmin, async (req, res) => {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT id, business_name, owner_name, email, phone, business_type, country, city,
+              active, is_admin, created_at, activated_at, last_login_at
+       FROM erp_businesses ORDER BY active ASC, created_at DESC`);
+    res.json({ users: rows });
+  } catch (err) {
+    console.error('admin users error:', err.message);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+app.post('/api/admin/set-active', requireAdmin, async (req, res) => {
+  try {
+    const id = parseInt(req.body?.id, 10);
+    const on = req.body?.active === true ? 1 : 0;
+    if (!id) return res.status(400).json({ error: 'Missing user id.' });
+    if (id === req.accountId && !on) return res.status(400).json({ error: 'You cannot deactivate your own admin account.' });
+    const [r] = await pool.execute(
+      'UPDATE erp_businesses SET active = ?, activated_at = IF(? = 1, NOW(), NULL) WHERE id = ?', [on, on, id]);
+    if (!r.affectedRows) return res.status(404).json({ error: 'User not found.' });
+    res.json({ ok: true, id, active: !!on });
+  } catch (err) {
+    console.error('set-active error:', err.message);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
   initDb().catch((e) => console.error('MySQL init failed:', e.message));
