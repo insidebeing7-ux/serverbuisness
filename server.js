@@ -356,10 +356,27 @@ app.post('/api/agent', requireAuth, async (req, res) => {
       console.error('Agent error:', r.status, JSON.stringify(j).slice(0, 300));
       return res.status(502).json({ error: 'The AI service is unavailable. Try again in a moment.' });
     }
-        res.json({
-      reply: String(j.reply ?? ''),
-      actions: Array.isArray(j.actions) ? j.actions.slice(0, 40) : []
-    });
+    let acts = Array.isArray(j.actions) ? j.actions.slice(0, 40) : [];
+    let reply = String(j.reply ?? '');
+    const adminActs = acts.filter(a => a && a.op === 'set_user_active');
+    acts = acts.filter(a => !(a && a.op === 'set_user_active'));   // the browser never sees these
+    if (adminActs.length) {
+      const lines = [];
+      for (const a of adminActs.slice(0, 20)) {
+        if (!rows[0].is_admin) { lines.push('Not allowed: admin only.'); continue; }
+        const on = (a.active === true || a.active === 'true') ? 1 : 0;
+        const email = String(a.email ?? '').trim().toLowerCase();
+        const [t] = await pool.execute(
+          'SELECT id, email FROM erp_businesses WHERE email = ? OR id = ?', [email, parseInt(a.id, 10) || 0]);
+        if (!t.length) { lines.push(`No account found for ${email || a.id}.`); continue; }
+        if (t[0].id === id && !on) { lines.push('You cannot deactivate your own admin account.'); continue; }
+        await pool.execute(
+          'UPDATE erp_businesses SET active = ?, activated_at = IF(? = 1, NOW(), NULL) WHERE id = ?', [on, on, t[0].id]);
+        lines.push(`${on ? 'Activated' : 'Deactivated'} ${t[0].email}`);
+      }
+      reply = (reply + '\n' + lines.map(l => '- ' + l).join('\n')).trim();
+    }
+    res.json({ reply, actions: acts });
   } catch (err) {
     console.error('agent error:', err.message, err.cause ? String(err.cause) : '');
     res.status(500).json({ error: 'Server error. Please try again.' });
