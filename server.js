@@ -308,12 +308,33 @@ app.post('/api/agent', requireAuth, async (req, res) => {
 
     if (tooMany('ai:' + id, 30)) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });
 
-    const [rows] = await pool.execute('SELECT business_name, active FROM erp_businesses WHERE id = ?', [id]);
+    const [rows] = await pool.execute('SELECT business_name, active, is_admin FROM erp_businesses WHERE id = ?', [id]);
     if (!rows.length) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
     if (!rows[0].active) return res.status(403).json({ code: 'PENDING', error: 'Your account is not activated yet. Contact insidebeing7@gmail.com.' });
 
     const msg = String(message ?? '').trim().slice(0, 2000);
     if (!msg) return res.status(400).json({ error: 'Type a message first.' });
+
+    // Build the data sent to the AI. Only a verified admin gets the list of all client accounts.
+    let parsed = {};
+    try { parsed = JSON.parse(String(data ?? '{}')) || {}; } catch (e) { parsed = {}; }
+    delete parsed.admin_clients;                       // a normal user can never inject this
+    if (rows[0].is_admin) {
+      const [clients] = await pool.execute(
+        `SELECT id, business_name, owner_name, email, phone, business_type, country, city,
+                active, is_admin, created_at, activated_at, last_login_at
+         FROM erp_businesses ORDER BY created_at DESC LIMIT 300`);
+      parsed = {
+        admin_clients: {
+          total: clients.length,
+          active_count: clients.filter(c => c.active).length,
+          pending_count: clients.filter(c => !c.active).length,
+          accounts: clients
+        },
+        ...parsed
+      };
+    }
+    const dataStr = JSON.stringify(parsed);
 
     const r = await fetch(AI_URL + '/erp-agent', {
       method: 'POST',
@@ -321,7 +342,7 @@ app.post('/api/agent', requireAuth, async (req, res) => {
       body: JSON.stringify({
         company: rows[0].business_name,
         pages: String(pages ?? '[]').slice(0, 60000),
-        data: String(data ?? '{}').slice(0, 200000),
+        data: dataStr.slice(0, 200000),
         page: String(page ?? '').slice(0, 100),
         history: Array.isArray(history)
           ? history.slice(-12).map(m => ({ role: m.role, content: String(m.content ?? '').slice(0, 2000) }))
