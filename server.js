@@ -212,10 +212,7 @@ app.post('/api/login', async (req, res) => {
     const [rows] = await pool.execute('SELECT * FROM erp_businesses WHERE email = ?', [email]);
     const u = rows[0];
     const passOk = await checkPassword(password, u ? u.password_hash : DUMMY_HASH);  // same time for unknown emails
-     if (!u || !passOk) {
-      console.log('LOGIN FAIL', { email, userFound: !!u,
-        hashStart: u ? String(u.password_hash).slice(0, 6) : null,
-        pwLen: password.length });
+    if (!u || !passOk) {
       return res.status(401).json({ error: 'Wrong email or password.' });
     }
     if (!u.active)
@@ -453,16 +450,6 @@ app.post('/api/admin/set-active', requireAdmin, async (req, res) => {
     res.status(500).json({ error: 'Server error.' });
   }
 });
-// TEMPORARY: remove after debugging
-app.get('/api/db-check', async (req, res) => {
-  try {
-    const [[d]] = await pool.query('SELECT DATABASE() AS db');
-    const [[a]] = await pool.query(
-      "SELECT COUNT(*) AS n, MAX(is_admin) AS is_admin, MAX(active) AS active, MAX(LEFT(password_hash, 6)) AS hash_start, MAX(CHAR_LENGTH(password_hash)) AS hash_len FROM erp_businesses WHERE email = 'admin@gmail.com'");
-    res.json({ db: d.db, admin_row: a });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
 app.listen(PORT, () => {  console.log(`Server running on port ${PORT}`);
   initDb().catch((e) => console.error('MySQL init failed:', e.message));
 });
