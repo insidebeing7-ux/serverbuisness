@@ -169,8 +169,9 @@ async function setAccess(id, { active, days, hours, date }) {
   const m = String(date || '').trim().match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}):(\d{2}))?$/);
   if (m) {
     const stamp = m[1] + ' ' + (m[2] ? m[2] + ':' + m[3] + ':00' : '23:59:59');
+    // the typed time is Tunisia time (UTC+1); convert it to the database clock
     await pool.execute(
-      'UPDATE erp_businesses SET active = 1, activated_at = NOW(), expires_at = ? WHERE id = ?', [stamp, id]);
+      'UPDATE erp_businesses SET active = 1, activated_at = NOW(), expires_at = DATE_ADD(?, INTERVAL (TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) - 60) MINUTE) WHERE id = ?', [stamp, id]);
   } else if (h > 0) {
     await pool.execute(
       'UPDATE erp_businesses SET active = 1, activated_at = NOW(), expires_at = DATE_ADD(NOW(), INTERVAL ? HOUR) WHERE id = ?', [h, id]);
