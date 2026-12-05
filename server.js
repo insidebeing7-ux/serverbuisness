@@ -137,9 +137,43 @@ async function initDb() {
   } catch (e) {
     if (e.code !== 'ER_DUP_FIELDNAME') throw e;
   }
+  try {
+    await pool.query('ALTER TABLE erp_businesses ADD COLUMN expires_at DATETIME NULL');   // NULL = no end date
+  } catch (e) {
+    if (e.code !== 'ER_DUP_FIELDNAME') throw e;
+  }
   console.log('MySQL ready');
 }
+// turns off every account whose end date has passed (admins never expire)
+async function expireOld() {
+  try {
+    await pool.query(
+      'UPDATE erp_businesses SET active = 0 WHERE active = 1 AND is_admin = 0 AND expires_at IS NOT NULL AND expires_at < NOW()');
+  } catch (e) { console.error('expire error:', e.message); }
+}
 
+// activate / deactivate one account, with an optional period
+//   { active:false }            -> deactivate (end date kept)
+//   { active:true, days:30 }    -> active for 30 days from now
+//   { active:true, date:'2027-01-31' } -> active until that day
+//   { active:true }             -> active, no end date
+async function setAccess(id, { active, days, date }) {
+  if (active === false) {
+    await pool.execute('UPDATE erp_businesses SET active = 0, activated_at = NULL WHERE id = ?', [id]);
+    return;
+  }
+  const n = parseInt(days, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) {
+    await pool.execute(
+      'UPDATE erp_businesses SET active = 1, activated_at = NOW(), expires_at = ? WHERE id = ?', [date + ' 23:59:59', id]);
+  } else if (n > 0) {
+    await pool.execute(
+      'UPDATE erp_businesses SET active = 1, activated_at = NOW(), expires_at = DATE_ADD(NOW(), INTERVAL ? DAY) WHERE id = ?', [n, id]);
+  } else {
+    await pool.execute(
+      'UPDATE erp_businesses SET active = 1, activated_at = NOW(), expires_at = NULL WHERE id = ?', [id]);
+  }
+}
 app.get('/health', (req, res) => res.send('ok'));
 app.get('/api/register-check', (req, res) => res.json({ ok: true, route: 'register ready' }));
 app.get('/api/ai-check', (req, res) => res.json({
@@ -209,14 +243,19 @@ app.post('/api/login', async (req, res) => {
     const password = String(req.body?.password ?? '').slice(0, 100);
     if (tooMany('login-ip:' + req.ip, 20) || tooMany('login:' + email))
       return res.status(429).json({ error: 'Too many tries. Wait a minute.' });
-    const [rows] = await pool.execute('SELECT * FROM erp_businesses WHERE email = ?', [email]);
+        await expireOld();
+    const [rows] = await pool.execute(
+      'SELECT *, (expires_at IS NOT NULL AND expires_at < NOW()) AS ended FROM erp_businesses WHERE email = ?', [email]);
     const u = rows[0];
     const passOk = await checkPassword(password, u ? u.password_hash : DUMMY_HASH);  // same time for unknown emails
     if (!u || !passOk) {
       return res.status(401).json({ error: 'Wrong email or password.' });
     }
-    if (!u.active)
+    if (!u.active) {
+      if (u.ended)
+        return res.status(403).json({ code: 'EXPIRED', error: 'Your subscription has ended. Contact insidebeing7@gmail.com.' });
       return res.status(403).json({ code: 'PENDING', error: 'Your account is waiting for activation. Contact insidebeing7@gmail.com.' });
+    }
     await pool.execute('UPDATE erp_businesses SET last_login_at = NOW() WHERE id = ?', [u.id]);
     res.json({ ok: true, token: makeToken(u.id), business: {
       id: u.id, business_name: u.business_name, currency: u.currency, business_type: u.business_type,
@@ -322,8 +361,9 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     let adminStr = '';
     if (rows[0].is_admin) {
       const [clients] = await pool.execute(
-        `SELECT id, business_name, owner_name, email, phone, business_type, country, city,
-                active, is_admin, created_at, activated_at, last_login_at
+               `SELECT id, business_name, owner_name, email, phone, business_type, country, city,
+                active, is_admin, created_at, activated_at, last_login_at, expires_at,
+                (expires_at IS NOT NULL AND expires_at < NOW()) AS subscription_ended
          FROM erp_businesses ORDER BY created_at DESC LIMIT 300`);
       adminStr = JSON.stringify({
         total: clients.length,
@@ -464,7 +504,8 @@ app.post('/api/admin/users', requireAdmin, async (req, res) => {
   try {
     const [rows] = await pool.execute(
       `SELECT id, business_name, owner_name, email, phone, business_type, country, city,
-              active, is_admin, created_at, activated_at, last_login_at
+              active, is_admin, created_at, activated_at, last_login_at, expires_at,
+              (expires_at IS NOT NULL AND expires_at < NOW()) AS ended
        FROM erp_businesses ORDER BY active ASC, created_at DESC`);
     res.json({ users: rows });
   } catch (err) {
@@ -479,9 +520,9 @@ app.post('/api/admin/set-active', requireAdmin, async (req, res) => {
     const on = req.body?.active === true ? 1 : 0;
     if (!id) return res.status(400).json({ error: 'Missing user id.' });
     if (id === req.accountId && !on) return res.status(400).json({ error: 'You cannot deactivate your own admin account.' });
-    const [r] = await pool.execute(
-      'UPDATE erp_businesses SET active = ?, activated_at = IF(? = 1, NOW(), NULL) WHERE id = ?', [on, on, id]);
-    if (!r.affectedRows) return res.status(404).json({ error: 'User not found.' });
+    const [chk] = await pool.execute('SELECT id FROM erp_businesses WHERE id = ?', [id]);
+    if (!chk.length) return res.status(404).json({ error: 'User not found.' });
+    await setAccess(id, { active: !!on, days: req.body?.days, date: req.body?.date });
     res.json({ ok: true, id, active: !!on });
   } catch (err) {
     console.error('set-active error:', err.message);
@@ -489,5 +530,7 @@ app.post('/api/admin/set-active', requireAdmin, async (req, res) => {
   }
 });
 app.listen(PORT, () => {  console.log(`Server running on port ${PORT}`);
-  initDb().catch((e) => console.error('MySQL init failed:', e.message));
+  initDb()
+    .then(() => { expireOld(); setInterval(expireOld, 60000).unref(); })
+    .catch((e) => console.error('MySQL init failed:', e.message));
 });
