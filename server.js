@@ -316,23 +316,22 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     if (!msg) return res.status(400).json({ error: 'Type a message first.' });
 
     // Build the data sent to the AI. Only a verified admin gets the list of all client accounts.
-    let parsed = {};
+        let parsed = {};
     try { parsed = JSON.parse(String(data ?? '{}')) || {}; } catch (e) { parsed = {}; }
     delete parsed.admin_clients;                       // a normal user can never inject this
+    let adminStr = '';
     if (rows[0].is_admin) {
       const [clients] = await pool.execute(
         `SELECT id, business_name, owner_name, email, phone, business_type, country, city,
                 active, is_admin, created_at, activated_at, last_login_at
          FROM erp_businesses ORDER BY created_at DESC LIMIT 300`);
-      parsed = {
-        admin_clients: {
-          total: clients.length,
-          active_count: clients.filter(c => c.active).length,
-          pending_count: clients.filter(c => !c.active).length,
-          accounts: clients
-        },
-        ...parsed
-      };
+      adminStr = JSON.stringify({
+        total: clients.length,
+        active_count: clients.filter(c => c.active).length,
+        pending_count: clients.filter(c => !c.active).length,
+        accounts: clients
+      });
+      console.log('agent: manager sees', clients.length, 'accounts');
     }
     const dataStr = JSON.stringify(parsed);
 
@@ -343,6 +342,7 @@ app.post('/api/agent', requireAuth, async (req, res) => {
         company: rows[0].business_name,
         pages: String(pages ?? '[]').slice(0, 60000),
         data: dataStr.slice(0, 200000),
+        admin_clients: adminStr.slice(0, 150000),
         page: String(page ?? '').slice(0, 100),
         history: Array.isArray(history)
           ? history.slice(-12).map(m => ({ role: m.role, content: String(m.content ?? '').slice(0, 2000) }))
