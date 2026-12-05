@@ -347,6 +347,7 @@ app.post('/api/agent', requireAuth, async (req, res) => {
 
     if (tooMany('ai:' + id, 30)) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });
 
+    await expireOld();
     const [rows] = await pool.execute('SELECT business_name, active, is_admin FROM erp_businesses WHERE id = ?', [id]);
     if (!rows.length) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
     if (!rows[0].active) return res.status(403).json({ code: 'PENDING', error: 'Your account is not activated yet. Contact insidebeing7@gmail.com.' });
