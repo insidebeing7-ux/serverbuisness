@@ -525,7 +525,15 @@ function requireAdmin(req, res, next) {
   });
 }
 
-app.post('/api/admin/me', requireAdmin, (req, res) => res.json({ ok: true }));
+app.post('/api/admin/me', requireAuth, async (req, res) => {
+  try {
+    const [rows] = await pool.execute('SELECT is_admin, active FROM erp_businesses WHERE id = ?', [req.accountId]);
+    res.json({ admin: !!(rows[0] && rows[0].is_admin && rows[0].active) });
+  } catch (err) {
+    console.error('admin me error:', err.message);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
 
 app.post('/api/admin/users', requireAdmin, async (req, res) => {
   try {
