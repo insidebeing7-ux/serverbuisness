@@ -159,25 +159,23 @@ async function expireOld() {
 //   { active:true, date:'2027-01-31' }        -> active until the end of that day (23:59:59)
 //   { active:true, date:'2027-01-31 14:30' }  -> active until that exact hour and minute
 //   { active:true }                           -> active, no end date
-async function setAccess(id, { active, days, hours, date }) {
+async function setAccess(id, { active, days, hours, minutes, seconds, date }) {
   if (active === false) {
     await pool.execute('UPDATE erp_businesses SET active = 0, activated_at = NULL WHERE id = ?', [id]);
     return;
   }
-  const n = parseInt(days, 10);
-  const h = parseInt(hours, 10);
+  const part = (v, mult) => Math.max(0, parseInt(v, 10) || 0) * mult;
+  const total = Math.min(
+    part(days, 86400) + part(hours, 3600) + part(minutes, 60) + part(seconds, 1),
+    315360000);                                   // max 10 years
   const m = String(date || '').trim().match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}):(\d{2}))?$/);
   if (m) {
     const stamp = m[1] + ' ' + (m[2] ? m[2] + ':' + m[3] + ':00' : '23:59:59');
-    // the typed time is Tunisia time (UTC+1); convert it to the database clock
     await pool.execute(
       'UPDATE erp_businesses SET active = 1, activated_at = NOW(), expires_at = DATE_ADD(?, INTERVAL (TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) - 60) MINUTE) WHERE id = ?', [stamp, id]);
-  } else if (h > 0) {
+  } else if (total > 0) {
     await pool.execute(
-      'UPDATE erp_businesses SET active = 1, activated_at = NOW(), expires_at = DATE_ADD(NOW(), INTERVAL ? HOUR) WHERE id = ?', [h, id]);
-  } else if (n > 0) {
-    await pool.execute(
-      'UPDATE erp_businesses SET active = 1, activated_at = NOW(), expires_at = DATE_ADD(NOW(), INTERVAL ? DAY) WHERE id = ?', [n, id]);
+      'UPDATE erp_businesses SET active = 1, activated_at = NOW(), expires_at = DATE_ADD(NOW(), INTERVAL ? SECOND) WHERE id = ?', [total, id]);
   } else {
     await pool.execute(
       'UPDATE erp_businesses SET active = 1, activated_at = NOW(), expires_at = NULL WHERE id = ?', [id]);
@@ -275,7 +273,23 @@ app.post('/api/login', async (req, res) => {
     res.status(500).json({ error: 'Server error. Please try again.' });
   }
 });
-
+app.post('/api/subscription', requireAuth, async (req, res) => {
+  try {
+    await expireOld();
+    const [rows] = await pool.execute(
+      `SELECT active, is_admin, expires_at,
+              TIMESTAMPDIFF(SECOND, NOW(), expires_at) AS seconds_left,
+              (expires_at IS NOT NULL AND expires_at < NOW()) AS ended
+       FROM erp_businesses WHERE id = ?`, [req.accountId]);
+    const u = rows[0];
+    if (!u) return res.status(401).json({ code: 'AUTH', error: 'Please log in again.' });
+    if (!u.active) return res.status(403).json({ code: u.ended ? 'EXPIRED' : 'PENDING', error: 'Account not active.' });
+    res.json({ ok: true, seconds_left: (u.is_admin || u.expires_at == null) ? null : Math.max(0, Number(u.seconds_left)) });
+  } catch (err) {
+    console.error('subscription error:', err.message);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
 app.post('/api/account-status', requireAuth, async (req, res) => {
   try {
     const id = req.accountId;
@@ -421,10 +435,10 @@ app.post('/api/agent', requireAuth, async (req, res) => {
         if (!t.length) { lines.push(`No account found for ${email || a.id}.`); continue; }
         const on = a.op === 'set_user_expiry' ? true : (a.active === true || a.active === 'true');
         if (t[0].id === id && !on) { lines.push('You cannot deactivate your own admin account.'); continue; }
-        await setAccess(t[0].id, { active: on, days: a.days, hours: a.hours, date: a.date });
-        const n = parseInt(a.days, 10);
-        const hh = parseInt(a.hours, 10);
-        const until = !on ? '' : a.date ? ` until ${a.date}` : hh > 0 ? ` for ${hh} hours` : n > 0 ? ` for ${n} days` : ' with no end date';
+                await setAccess(t[0].id, { active: on, days: a.days, hours: a.hours, minutes: a.minutes, seconds: a.seconds, date: a.date });
+        const parts = [['days', a.days], ['hours', a.hours], ['minutes', a.minutes], ['seconds', a.seconds]]
+          .filter(([, v]) => parseInt(v, 10) > 0).map(([k, v]) => `${parseInt(v, 10)} ${k}`);
+        const until = !on ? '' : a.date ? ` until ${a.date}` : parts.length ? ' for ' + parts.join(' ') : ' with no end date';
         lines.push(`${on ? 'Activated' : 'Deactivated'} ${t[0].email}${until}`);
       }
       reply = (reply + '\n' + lines.map(l => '- ' + l).join('\n')).trim();
@@ -535,8 +549,9 @@ app.post('/api/admin/set-active', requireAdmin, async (req, res) => {
     if (id === req.accountId && !on) return res.status(400).json({ error: 'You cannot deactivate your own admin account.' });
     const [chk] = await pool.execute('SELECT id FROM erp_businesses WHERE id = ?', [id]);
     if (!chk.length) return res.status(404).json({ error: 'User not found.' });
-    await setAccess(id, { active: !!on, days: req.body?.days, hours: req.body?.hours, date: req.body?.date });    res.json({ ok: true, id, active: !!on });
-  } catch (err) {
+    await setAccess(id, { active: !!on, days: req.body?.days, hours: req.body?.hours,
+      minutes: req.body?.minutes, seconds: req.body?.seconds, date: req.body?.date });
+    res.json({ ok: true, id, active: !!on });  } catch (err) {
     console.error('set-active error:', err.message);
     res.status(500).json({ error: 'Server error.' });
   }
