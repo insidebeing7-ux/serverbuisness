@@ -247,7 +247,7 @@ hashPassword('dummy-password').then(h => { DUMMY_HASH = h; });
 
 app.post('/api/login', async (req, res) => {
   try {
-    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const email = String(req.body?.username ?? req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '').slice(0, 100);
     if (tooMany('login-ip:' + req.ip, 20) || tooMany('login:' + email))
       return res.status(429).json({ error: 'Too many tries. Wait a minute.' });
