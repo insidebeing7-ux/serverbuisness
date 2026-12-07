@@ -193,19 +193,19 @@ app.post('/api/register', async (req, res) => {
     if (tooMany('reg:' + req.ip, 5, 3600000)) return res.status(429).json({ error: 'Too many registrations. Try later.' });
     const b = req.body || {};
     const clean = (v, max) => String(v ?? '').trim().slice(0, max);
+    const email = clean(b.email, 150).toLowerCase();
+    const nick = email.split('@')[0] || 'My business';   // temporary name, can be changed in Settings
     const row = {
-      business_name: clean(b.business_name, 150),
-      owner_name: clean(b.owner_name, 120),
-      email: clean(b.email, 150).toLowerCase(),
-      phone: clean(b.phone, 40),
-      business_type: clean(b.business_type, 40),
-      country: clean(b.country, 80),
-      city: clean(b.city, 80),
-      address: clean(b.address, 255),
+      business_name: nick.slice(0, 150),
+      owner_name: nick.slice(0, 120),
+      email: email,
+      phone: '',
+      business_type: '',
+      country: '',
+      city: '',
+      address: '',
       currency: 'TND'
     };
-    if (!row.business_name || !row.owner_name)
-      return res.status(400).json({ error: 'Business name and owner name are required.' });
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(row.email))
       return res.status(400).json({ error: 'Please enter a valid email.' });
 
