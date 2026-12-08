@@ -259,15 +259,10 @@ app.post('/api/login', async (req, res) => {
     if (!u || !passOk) {
       return res.status(401).json({ error: 'Wrong email or password.' });
     }
-    if (!u.active) {
-      if (u.ended)
-        return res.status(403).json({ code: 'EXPIRED', error: 'Your subscription has ended. Contact insidebeing7@gmail.com.' });
-      return res.status(403).json({ code: 'PENDING', error: 'Your account is waiting for activation. Contact insidebeing7@gmail.com.' });
-    }
     await pool.execute('UPDATE erp_businesses SET last_login_at = NOW() WHERE id = ?', [u.id]);
     res.json({ ok: true, token: makeToken(u.id), business: {
       id: u.id, business_name: u.business_name, currency: u.currency, business_type: u.business_type,
-      country: u.country, city: u.city
+      country: u.country, city: u.city, active: !!u.active, ended: !!u.ended
     } });
   } catch (err) {
     console.error('login error:', err.message);
@@ -283,9 +278,9 @@ app.post('/api/subscription', requireAuth, async (req, res) => {
               (expires_at IS NOT NULL AND expires_at < NOW()) AS ended
        FROM erp_businesses WHERE id = ?`, [req.accountId]);
     const u = rows[0];
-    if (!u) return res.status(401).json({ code: 'AUTH', error: 'Please log in again.' });
-    if (!u.active) return res.status(403).json({ code: u.ended ? 'EXPIRED' : 'PENDING', error: 'Account not active.' });
-    res.json({ ok: true, seconds_left: (u.is_admin || u.expires_at == null) ? null : Math.max(0, Number(u.seconds_left)) });
+        if (!u) return res.status(401).json({ code: 'AUTH', error: 'Please log in again.' });
+    res.json({ ok: true, active: !!u.active,
+      seconds_left: (u.is_admin || u.expires_at == null) ? null : Math.max(0, Number(u.seconds_left)) });
   } catch (err) {
     console.error('subscription error:', err.message);
     res.status(500).json({ error: 'Server error.' });
@@ -333,7 +328,7 @@ app.post('/api/ask', requireAuth, async (req, res) => {
 
     const [rows] = await pool.execute('SELECT business_name, active FROM erp_businesses WHERE id = ?', [id]);
     if (!rows.length) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
-    if (!rows[0].active) return res.status(403).json({ code: 'PENDING', error: 'Your account is not activated yet.' });
+    if (!rows[0].active) return res.status(403).json({ code: 'LIMITED', error: 'Your subscription has ended. Contact insidebeing7@gmail.com to renew.' });
 
     const msg = String(message ?? '').trim().slice(0, 1000);
     if (!msg) return res.status(400).json({ error: 'Type a question first.' });
@@ -374,7 +369,7 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     await expireOld();
     const [rows] = await pool.execute('SELECT business_name, active, is_admin FROM erp_businesses WHERE id = ?', [id]);
     if (!rows.length) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
-    if (!rows[0].active) return res.status(403).json({ code: 'PENDING', error: 'Your account is not activated yet. Contact insidebeing7@gmail.com.' });
+    if (!rows[0].active) return res.status(403).json({ code: 'LIMITED', error: 'Your subscription has ended. You can still export your data. Contact insidebeing7@gmail.com to renew.' });
 
     const msg = String(message ?? '').trim().slice(0, 2000);
     if (!msg) return res.status(400).json({ error: 'Type a message first.' });
@@ -462,9 +457,9 @@ app.post('/api/import', requireAuth, async (req, res) => {
 
     if (tooMany('ai:' + id, 30)) return res.status(429).json({ error: 'Too many requests. Wait a minute.' });
 
-    const [rows] = await pool.execute('SELECT business_name, active FROM erp_businesses WHERE id = ?', [id]);
+        const [rows] = await pool.execute('SELECT business_name, active FROM erp_businesses WHERE id = ?', [id]);
     if (!rows.length) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
-    if (!rows[0].active) return res.status(403).json({ code: 'PENDING', error: 'Your account is not activated yet.' });
+    if (!rows[0].active) return res.status(403).json({ code: 'LIMITED', error: 'Your subscription has ended. Import is disabled. Contact insidebeing7@gmail.com to renew.' });
 
     const r = await fetch(AI_URL + '/erp-import', {
       method: 'POST',
