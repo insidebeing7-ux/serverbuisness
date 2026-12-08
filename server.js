@@ -194,7 +194,7 @@ app.post('/api/register', async (req, res) => {
     if (tooMany('reg:' + req.ip, 5, 3600000)) return res.status(429).json({ error: 'Too many registrations. Try later.' });
     const b = req.body || {};
     const clean = (v, max) => String(v ?? '').trim().slice(0, max);
-    const email = clean(b.email, 150).toLowerCase();
+    const email = clean(b.username ?? b.email, 150).toLowerCase();
     const nick = email.split('@')[0] || 'My business';   // temporary name, can be changed in Settings
     const row = {
       business_name: nick.slice(0, 150),
