@@ -380,13 +380,13 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     delete parsed.admin_clients;                       // a normal user can never inject this
 let adminStr = '';
 // the client list (up to 300 accounts) is only sent when the manager asks about users
-const ADMIN_RE = /user|account|client|customer|registered|sign|activat|expire|subscription|renew|extend|pending|login|compte|utilisateur|abonnement|مستخدم|حساب|اشتراك|عملاء/i;
+// AFTER
+const ADMIN_RE = /\b(users?|accounts?|registered|activat\w*|deactivat\w*|expir\w*|subscriptions?|renew\w*|extend|pending)\b|compte|utilisateur|abonnement|مستخدم|حساب|اشتراك/i;
 if (rows[0].is_admin && ADMIN_RE.test(msg)) {
       const [clients] = await pool.execute(
-               `SELECT id, business_name, owner_name, email, phone, business_type, country, city,
-                active, is_admin, created_at, activated_at, last_login_at, expires_at,
+               `SELECT id, email, phone, active, created_at, last_login_at, expires_at,
                 (expires_at IS NOT NULL AND expires_at < NOW()) AS subscription_ended
-         FROM erp_businesses ORDER BY created_at DESC LIMIT 300`);
+         FROM erp_businesses ORDER BY active ASC, created_at DESC LIMIT 100`);
       adminStr = JSON.stringify({
         total: clients.length,
         active_count: clients.filter(c => c.active).length,
@@ -403,12 +403,13 @@ if (rows[0].is_admin && ADMIN_RE.test(msg)) {
       body: JSON.stringify({
       company: rows[0].business_name,
       needs: String(needs ?? '').slice(0, 40),
-      pages: String(pages ?? '').slice(0, 60000),
-      data: dataStr.slice(0, 60000),
-      admin_clients: adminStr.slice(0, 150000),
+// AFTER
+      pages: String(pages ?? '').slice(0, 20000),
+      data: dataStr.slice(0, 20000),
+      admin_clients: adminStr.slice(0, 40000),
         page: String(page ?? '').slice(0, 100),
         history: Array.isArray(history)
-          ? history.slice(-12).map(m => ({ role: m.role, content: String(m.content ?? '').slice(0, 2000) }))
+          ? history.slice(-6).map(m => ({ role: m.role, content: String(m.content ?? '').slice(0, 600) }))
           : [],
         message: msg
       }),
@@ -466,9 +467,9 @@ app.post('/api/import', requireAuth, async (req, res) => {
       headers: { 'Content-Type': 'application/json', 'x-api-key': AI_KEY },
       body: JSON.stringify({
         company: rows[0].business_name,
-        pages: String(pages ?? '[]').slice(0, 60000),
-        tables: String(tables ?? '[]').slice(0, 60000),
-        text: String(text ?? '').slice(0, 20000),
+        pages: String(pages ?? '[]').slice(0, 15000),
+        tables: String(tables ?? '[]').slice(0, 20000),
+        text: String(text ?? '').slice(0, 8000)
         filename: String(filename ?? '').slice(0, 150),
         part: String(part ?? '1/1').slice(0, 10),
         message: String(message ?? '').slice(0, 500)
