@@ -145,7 +145,7 @@ function aiGate(u) {
     if (tokensLeft(u) > 0) return null;
     return { status: 403, body: { code: 'TOKENS_END',
       error: 'Your tokens are finished. Contact insidebeing7@gmail.com to buy more.' } };
-  }              // paid: no limit
+  }
   if (trialOn(u)) {
     const t = trialInfo(u);
     if (t.left > 0) return null;
@@ -174,7 +174,8 @@ async function applyTrial(u, { limit, add, on }) {
   if (on === false) { u.trial_on = false; }
   if (on === true || limit != null || add != null) {
     u.trial_on = true;
-    if (!u.active) u.deactivated = false;     // lets a deactivated account have a trial again  }
+    if (!u.active) u.deactivated = false;     // lets a deactivated account have a trial again
+  }
   if (limit != null) u.trial_limit = Math.max(0, parseInt(limit, 10) || 0);
   if (add != null) u.trial_bonus = (u.trial_bonus || 0) + Math.max(0, parseInt(add, 10) || 0);
   await saveDb();
@@ -243,7 +244,8 @@ app.post('/api/register', async (req, res) => {
       id: nextId++, business_name: nick.slice(0, 150), owner_name: nick.slice(0, 120), email,
       phone: '', business_type: '', country: '', city: '', address: '', currency: 'TND',
       created_at: Date.now(), password_hash: passwordHash,
-      active: 0, activated_at: null, is_admin: 0, last_login_at: null, tokens: 0,      trial_on: true, trial_limit: TRIAL_DAILY, trial_day: dayKey(), trial_used: 0, trial_bonus: 0
+            active: 0, activated_at: null, is_admin: 0, last_login_at: null, tokens: 0,
+      trial_on: true, trial_limit: TRIAL_DAILY, trial_day: dayKey(), trial_used: 0, trial_bonus: 0
     };
     accounts.push(u);
     await saveDb();
