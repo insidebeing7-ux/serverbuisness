@@ -455,7 +455,7 @@ app.post('/api/agent', requireAuth, async (req, res) => {
         company: me.business_name,
         needs: String(needs ?? '').slice(0, 40),
         pages: String(pages ?? '').slice(0, 20000),
-        data: dataStr.slice(0, 20000),
+        data: dataStr.slice(0, 30000),
         admin_clients: adminStr.slice(0, 40000),
         page: String(page ?? '').slice(0, 100),
         history: Array.isArray(history)
