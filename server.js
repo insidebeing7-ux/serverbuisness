@@ -476,37 +476,47 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     const ADMIN_OPS = ['set_user_active', 'set_user_tokens', 'set_user_trial'];
     const adminActs = acts.filter(a => a && ADMIN_OPS.includes(a.op));
     acts = acts.filter(a => !(a && ADMIN_OPS.includes(a.op)));
-    if (adminActs.length) {
-      const lines = [];
-      for (const a of adminActs.slice(0, 40)) {
-        if (!me.is_admin) { lines.push('Not allowed: admin only.'); break; }
-        const email = String(a.email ?? '').trim().toLowerCase();
-        const aid = parseInt(a.id, 10) || 0;
-        const t = accounts.find(x => (email && x.email === email) || (aid && x.id === aid));
-                if (!t) { lines.push(`No account found for ${email || a.id}.`); continue; }
-        if (a.op === 'set_user_trial') {
-          await applyTrial(t, {
-            limit: a.limit ?? null,
-            add: a.add ?? null,
-            on: a.on === false || a.on === 'false' ? false : (a.on === true || a.on === 'true' ? true : undefined)
-          });
-          const ti = trialInfo(t);
-          lines.push(`Trial for ${t.email}: ${ti.on ? 'ON' : 'OFF'}, ${ti.used}/${ti.limit} tokens used today`);
-          continue;
-        }
-        const on = a.op === 'set_user_tokens' ? true : (a.active === true || a.active === 'true');
-        if (t.id === id && !on) { lines.push('You cannot deactivate your own admin account.'); continue; }
-        await setAccess(t.id, { active: on, tokens: a.tokens ?? null, add: a.add ?? null });
-        const n = v => Number(v).toLocaleString('en-US');
-        const detail = !on ? '' : a.tokens != null ? ` with ${n(a.tokens)} tokens` : a.add != null ? ` +${n(a.add)} tokens` : '';
-        lines.push(`${on ? 'Activated' : 'Deactivated'} ${t.email}${detail} (balance: ${n(tokensLeft(t))})`);
-      }
-      reply = (reply + '\n' + lines.map(l => '- ' + l).join('\n')).trim();
-    }
-    res.json({ reply, actions: acts });
+    if (adminActs.length && !me.is_admin) reply += '\n- Not allowed: admin only.';
+    // nothing is changed here: the manager must confirm first (see /api/admin/apply-actions)
+    res.json({ reply, actions: acts, adminPending: me.is_admin ? adminActs : [] });
   } catch (err) {
     console.error('agent error:', err.message, err.cause ? String(err.cause) : '');
     res.status(500).json({ error: 'Server error. Please try again.' });
+  }
+});
+
+// runs the AI's account changes ONLY after the manager pressed OK
+app.post('/api/admin/apply-actions', requireAdmin, async (req, res) => {
+  try {
+    const acts = (Array.isArray(req.body?.actions) ? req.body.actions : []).slice(0, 40)
+      .filter(a => a && ['set_user_active', 'set_user_tokens', 'set_user_trial'].includes(a.op));
+    const lines = [];
+    for (const a of acts) {
+      const email = String(a.email ?? '').trim().toLowerCase();
+      const aid = parseInt(a.id, 10) || 0;
+      const t = accounts.find(x => (email && x.email === email) || (aid && x.id === aid));
+      if (!t) { lines.push(`No account found for ${email || a.id}.`); continue; }
+      if (a.op === 'set_user_trial') {
+        await applyTrial(t, {
+          limit: a.limit ?? null,
+          add: a.add ?? null,
+          on: a.on === false || a.on === 'false' ? false : (a.on === true || a.on === 'true' ? true : undefined)
+        });
+        const ti = trialInfo(t);
+        lines.push(`Trial for ${t.email}: ${ti.on ? 'ON' : 'OFF'}, ${ti.used}/${ti.limit} tokens used today`);
+        continue;
+      }
+      const on = a.op === 'set_user_tokens' ? true : (a.active === true || a.active === 'true');
+      if (t.id === req.accountId && !on) { lines.push('You cannot deactivate your own admin account.'); continue; }
+      await setAccess(t.id, { active: on, tokens: a.tokens ?? null, add: a.add ?? null });
+      const n = v => Number(v).toLocaleString('en-US');
+      const detail = !on ? '' : a.tokens != null ? ` with ${n(a.tokens)} tokens` : a.add != null ? ` +${n(a.add)} tokens` : '';
+      lines.push(`${on ? 'Activated' : 'Deactivated'} ${t.email}${detail} (balance: ${n(tokensLeft(t))})`);
+    }
+    res.json({ reply: lines.map(l => '- ' + l).join('\n') || 'Nothing to change.' });
+  } catch (err) {
+    console.error('apply-actions error:', err.message);
+    res.status(500).json({ error: 'Server error.' });
   }
 });
 
