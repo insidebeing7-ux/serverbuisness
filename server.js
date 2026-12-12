@@ -99,6 +99,15 @@ async function loadDb() {
     console.error('SUPABASE_URL and SUPABASE_SERVICE_KEY are required');
     process.exit(1);
   }
+  let role = 'unknown';
+  if (SUPABASE_KEY.startsWith('sb_secret_')) role = 'service_role';
+  else if (SUPABASE_KEY.startsWith('sb_publishable_')) role = 'anon';
+  else { try { role = JSON.parse(Buffer.from(SUPABASE_KEY.split('.')[1], 'base64url').toString()).role; } catch (e) { /* keep unknown */ } }
+  console.log('Supabase key role:', role);
+  if (role === 'anon') {
+    console.error('WRONG KEY: SUPABASE_SERVICE_KEY is the anon/publishable key. Use the service_role (secret) key, otherwise accounts cannot be saved.');
+    process.exit(1);
+  }
   const all = [];
   for (let from = 0; ; from += 1000) {          // Supabase returns at most 1000 rows per request
     const r = await fetch(`${SUPABASE_URL}/rest/v1/accounts?select=data&order=id&limit=1000&offset=${from}`, { headers: sbHeaders });
@@ -118,7 +127,7 @@ async function loadDb() {
 // writes are queued so two saves never overlap
 function saveDb() {
   const rows = JSON.parse(JSON.stringify(accounts)).map(a => ({ id: a.id, data: a }));
-  writing = writing.then(async () => {
+  const job = writing.then(async () => {
     for (let i = 0; i < rows.length; i += 500) {
       const r = await fetch(`${SUPABASE_URL}/rest/v1/accounts?on_conflict=id`, {
         method: 'POST',
@@ -127,8 +136,9 @@ function saveDb() {
       });
       if (!r.ok) throw new Error('Supabase save failed: ' + r.status + ' ' + await r.text());
     }
-  }).catch(e => console.error('db save error:', e.message));
-  return writing;
+  });
+  writing = job.catch(e => console.error('db save error:', e.message));   // keeps the queue alive
+  return job;                                                              // callers now see the error
 }
 const iso = ms => ms == null ? null : new Date(ms).toISOString();
 const tokensLeft = u => Math.max(0, Math.round(u.tokens || 0));
@@ -147,8 +157,7 @@ function trialRoll(u) {                       // new day = counter back to zero
 }
 function trialInfo(u) {
   trialRoll(u);
-  const limit = (u.trial_limit ?? TRIAL_DAILY) + (u.trial_bonus || 0);
-  const used = u.trial_used || 0;
+  const limit = Math.max(0, (u.trial_limit ?? TRIAL_DAILY) + (u.trial_bonus || 0));  const used = u.trial_used || 0;
   return { on: trialOn(u), limit, used, left: Math.max(0, limit - used) };
 }
 // null = allowed, otherwise { status, body } to send back
@@ -182,15 +191,19 @@ async function chargeTokens(u, n) {
   await saveDb();
 }
 // admin control: { limit: daily limit, add: extra tokens for today, on: true/false }
-async function applyTrial(u, { limit, add, on }) {
+async function applyTrial(u, { limit, add, sub, reset, clear, on }) {
   trialRoll(u);
-  if (on === false) { u.trial_on = false; }
+  const n = v => Math.max(0, parseInt(v, 10) || 0);
+  if (on === false) u.trial_on = false;
   if (on === true || limit != null || add != null) {
     u.trial_on = true;
     if (!u.active) u.deactivated = false;     // lets a deactivated account have a trial again
   }
-  if (limit != null) u.trial_limit = Math.max(0, parseInt(limit, 10) || 0);
-  if (add != null) u.trial_bonus = (u.trial_bonus || 0) + Math.max(0, parseInt(add, 10) || 0);
+  if (limit != null) u.trial_limit = n(limit);
+  if (add != null) u.trial_bonus = (u.trial_bonus || 0) + n(add);
+  if (sub != null) u.trial_bonus = (u.trial_bonus || 0) - n(sub);
+  if (reset) u.trial_used = 0;                           // give the full day again
+  if (clear) u.trial_used = trialInfo(u).limit;          // nothing left for today
   await saveDb();
 }
 
@@ -261,7 +274,8 @@ app.post('/api/register', async (req, res) => {
       trial_on: true, trial_limit: TRIAL_DAILY, trial_day: dayKey(), trial_used: 0, trial_bonus: 0
     };
     accounts.push(u);
-    await saveDb();
+    try { await saveDb(); }
+    catch (e) { accounts.splice(accounts.indexOf(u), 1); throw e; }
     res.json({ ok: true, id: u.id, active: false });
   } catch (err) {
     console.error('register error:', err.message);
@@ -616,6 +630,9 @@ app.post('/api/admin/set-trial', requireAdmin, async (req, res) => {
     await applyTrial(t, {
       limit: req.body?.limit ?? null,
       add: req.body?.add ?? null,
+      sub: req.body?.sub ?? null,
+      reset: req.body?.reset === true,
+      clear: req.body?.clear === true,
       on: typeof req.body?.on === 'boolean' ? req.body.on : undefined
     });
     res.json({ ok: true, trial: trialInfo(t) });
@@ -624,11 +641,30 @@ app.post('/api/admin/set-trial', requireAdmin, async (req, res) => {
     res.status(500).json({ error: 'Server error.' });
   }
 });
+app.post('/api/admin/set-tokens', requireAdmin, async (req, res) => {
+  try {
+    const t = byId(parseInt(req.body?.id, 10));
+    if (!t) return res.status(404).json({ error: 'User not found.' });
+    if (t.is_admin) return res.status(400).json({ error: 'Admins have no token balance.' });
+    const n = v => Math.max(0, parseInt(v, 10) || 0);
+    let bal = tokensLeft(t);
+    if (req.body?.clear === true) bal = 0;
+    else if (req.body?.set != null) bal = n(req.body.set);
+    else if (req.body?.add != null) bal += n(req.body.add);
+    else if (req.body?.sub != null) bal = Math.max(0, bal - n(req.body.sub));
+    else return res.status(400).json({ error: 'Nothing to change.' });
+    t.tokens = bal;
+    await saveDb();
+    res.json({ ok: true, tokens: bal });
+  } catch (err) {
+    console.error('set-tokens error:', err.message);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
 /* ================= start ================= */
 (async () => {
   await loadDb();
-  app.listen(PORT, async () => {
-    console.log(`Server running on port ${PORT}`);
-    try { await seedAdmin(); } catch (e) { console.error('seed admin failed:', e.message); }
-  });
+  await seedAdmin();                       // this writes to Supabase, so it doubles as a write test
+  console.log('Supabase write test OK');
+  app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
 })().catch(e => { console.error('startup failed:', e.message); process.exit(1); });
