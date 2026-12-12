@@ -99,6 +99,11 @@ function loadDb() {
     const j = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
     accounts = Array.isArray(j.accounts) ? j.accounts : [];
     nextId = j.nextId || Math.max(0, ...accounts.map(a => a.id)) + 1;
+    // one-time migration: dates are gone, every account gets a token balance
+    accounts.forEach(a => {
+      if (a.tokens == null) a.tokens = (a.active && !a.is_admin) ? 1000000 : 0;   // change 1000000 if you want
+      delete a.expires_at;
+    });
   }
   console.log('JS database ready:', DB_FILE, '-', accounts.length, 'account(s)');
 }
@@ -113,7 +118,9 @@ function saveDb() {
   return writing;
 }
 const iso = ms => ms == null ? null : new Date(ms).toISOString();
-const isEnded = u => u.expires_at != null && u.expires_at < Date.now();
+const tokensLeft = u => Math.max(0, Math.round(u.tokens || 0));
+const isEnded = u => !u.is_admin && !!u.active && tokensLeft(u) <= 0;   // paid, but out of tokens
+const hasAccess = u => !!u.is_admin || (!!u.active && tokensLeft(u) > 0) || trialOn(u);
 const byEmail = email => accounts.find(a => a.email === email);
 const byId = id => accounts.find(a => a.id === id);
 
@@ -121,7 +128,7 @@ const byId = id => accounts.find(a => a.id === id);
 const TRIAL_DAILY = Number(process.env.TRIAL_DAILY_TOKENS || 50000);
 const dayKey = () => new Date().toISOString().slice(0, 10);
 // on trial = never paid/activated, not an admin, and not switched off by the admin
-const trialOn = u => !u.is_admin && !u.active && u.expires_at == null && u.trial_on !== false;
+const trialOn = u => !u.is_admin && !u.active && !u.deactivated && u.trial_on !== false;
 function trialRoll(u) {                       // new day = counter back to zero
   if (u.trial_day !== dayKey()) { u.trial_day = dayKey(); u.trial_used = 0; u.trial_bonus = 0; }
 }
@@ -133,7 +140,12 @@ function trialInfo(u) {
 }
 // null = allowed, otherwise { status, body } to send back
 function aiGate(u) {
-  if (u.active) return null;                  // paid: no limit
+  if (u.is_admin) return null;
+  if (u.active) {                             // paid: token balance
+    if (tokensLeft(u) > 0) return null;
+    return { status: 403, body: { code: 'TOKENS_END',
+      error: 'Your tokens are finished. Contact insidebeing7@gmail.com to buy more.' } };
+  }              // paid: no limit
   if (trialOn(u)) {
     const t = trialInfo(u);
     if (t.left > 0) return null;
@@ -143,10 +155,17 @@ function aiGate(u) {
   return { status: 403, body: { code: 'LIMITED',
     error: 'Your subscription has ended. Contact insidebeing7@gmail.com to renew.' } };
 }
-async function chargeTokens(u, n) {           // only trial accounts are counted
-  if (!trialOn(u)) return;
+async function chargeTokens(u, n) {
+  const cost = Math.max(0, Math.round(n) || 0);
+  if (u.is_admin) return;
+  if (u.active) {                             // paid: subtract from the balance
+    u.tokens = Math.max(0, tokensLeft(u) - cost);
+    await saveDb();
+    return;
+  }
+  if (!trialOn(u)) return;                    // trial: daily counter
   trialRoll(u);
-  u.trial_used = (u.trial_used || 0) + Math.max(0, Math.round(n) || 0);
+  u.trial_used = (u.trial_used || 0) + cost;
   await saveDb();
 }
 // admin control: { limit: daily limit, add: extra tokens for today, on: true/false }
@@ -155,40 +174,22 @@ async function applyTrial(u, { limit, add, on }) {
   if (on === false) { u.trial_on = false; }
   if (on === true || limit != null || add != null) {
     u.trial_on = true;
-    if (!u.active) u.expires_at = null;       // lets an ended/deactivated account have a trial again
-  }
+    if (!u.active) u.deactivated = false;     // lets a deactivated account have a trial again  }
   if (limit != null) u.trial_limit = Math.max(0, parseInt(limit, 10) || 0);
   if (add != null) u.trial_bonus = (u.trial_bonus || 0) + Math.max(0, parseInt(add, 10) || 0);
   await saveDb();
 }
 
-// turns off every account whose end date has passed (admins never expire)
-async function expireOld() {
-  let changed = false;
-  const t = Date.now();
-  for (const u of accounts) {
-    if (u.is_admin || u.expires_at == null) continue;
-    if (u.active && u.expires_at < t) { u.active = 0; changed = true; }
-    else if (!u.active && u.expires_at >= t) { u.active = 1; u.activated_at = u.activated_at || t; changed = true; }
-  }
-  if (changed) await saveDb();
-}
-// activate / deactivate one account, with an optional period
-async function setAccess(id, { active, days, hours, minutes, seconds, date }) {
+// activate / deactivate one account. tokens = set the balance, add = add to the balance
+async function setAccess(id, { active, tokens, add }) {
   const u = byId(id); if (!u) return;
   if (active === false) {
-    u.active = 0; u.activated_at = null; u.expires_at = Date.now() - 1000;
+    u.active = 0; u.activated_at = null; u.deactivated = true;
     return saveDb();
   }
-  const part = (v, mult) => Math.max(0, parseInt(v, 10) || 0) * mult;
-  const total = Math.min(part(days, 86400) + part(hours, 3600) + part(minutes, 60) + part(seconds, 1), 315360000);
-  const m = String(date || '').trim().match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}):(\d{2}))?$/);
-  u.active = 1; u.activated_at = Date.now();
-  if (m) {   // the admin types Tunisia time (UTC+1): convert to UTC
-    const stamp = m[1] + 'T' + (m[2] ? m[2] + ':' + m[3] + ':00' : '23:59:59') + 'Z';
-    u.expires_at = Date.parse(stamp) - 3600000;
-  } else if (total > 0) u.expires_at = Date.now() + total * 1000;
-  else u.expires_at = null;
+  u.active = 1; u.deactivated = false; u.activated_at = Date.now();
+  if (tokens != null) u.tokens = Math.max(0, parseInt(tokens, 10) || 0);
+  else if (add != null) u.tokens = tokensLeft(u) + Math.max(0, parseInt(add, 10) || 0);
   return saveDb();
 }
 // creates the admin account from environment variables (replaces the SQL file)
@@ -203,11 +204,11 @@ async function seedAdmin() {
   if (!u) {
     u = { id: nextId++, business_name: 'Ledgerline Admin', owner_name: 'Manager', email, phone: '', business_type: '',
       country: '', city: '', address: '', currency: 'TND', created_at: Date.now(), password_hash: null,
-      active: 1, activated_at: Date.now(), is_admin: 1, last_login_at: null, expires_at: null };
+      active: 1, activated_at: Date.now(), is_admin: 1, last_login_at: null, tokens: 0 };
     accounts.push(u);
     console.log('Admin account created:', email);
   } else {
-    u.is_admin = 1; u.active = 1; u.expires_at = null; u.activated_at = u.activated_at || Date.now();
+    u.is_admin = 1; u.active = 1; u.activated_at = u.activated_at || Date.now();
     console.log('Admin account found, password synced from ADMIN_PASSWORD:', email);
   }
   u.password_hash = await hashPassword(pw);   // always matches the Render variable
@@ -242,8 +243,7 @@ app.post('/api/register', async (req, res) => {
       id: nextId++, business_name: nick.slice(0, 150), owner_name: nick.slice(0, 120), email,
       phone: '', business_type: '', country: '', city: '', address: '', currency: 'TND',
       created_at: Date.now(), password_hash: passwordHash,
-      active: 0, activated_at: null, is_admin: 0, last_login_at: null, expires_at: null,
-      trial_on: true, trial_limit: TRIAL_DAILY, trial_day: dayKey(), trial_used: 0, trial_bonus: 0
+      active: 0, activated_at: null, is_admin: 0, last_login_at: null, tokens: 0,      trial_on: true, trial_limit: TRIAL_DAILY, trial_day: dayKey(), trial_used: 0, trial_bonus: 0
     };
     accounts.push(u);
     await saveDb();
@@ -274,15 +274,15 @@ app.post('/api/login', async (req, res) => {
     const password = String(req.body?.password ?? '').slice(0, 100);
     if (tooMany('login-ip:' + req.ip, 20) || tooMany('login:' + email))
       return res.status(429).json({ error: 'Too many tries. Wait a minute.' });
-    await expireOld();
-    const u = byEmail(email);
+        const u = byEmail(email);
     const passOk = await checkPassword(password, u ? u.password_hash : DUMMY_HASH);
     if (!u || !passOk) return res.status(401).json({ error: 'Wrong email or password.' });
     u.last_login_at = Date.now();
     await saveDb();
     res.json({ ok: true, token: makeToken(u.id), business: {
       id: u.id, business_name: u.business_name, currency: u.currency, business_type: u.business_type,
-      country: u.country, city: u.city, active: !!u.active || trialOn(u), ended: isEnded(u),
+           country: u.country, city: u.city, active: hasAccess(u), ended: isEnded(u),
+      tokens: u.is_admin ? null : tokensLeft(u),
       trial: trialInfo(u)
     } });
   } catch (err) {
@@ -293,11 +293,10 @@ app.post('/api/login', async (req, res) => {
 
 app.post('/api/subscription', requireAuth, async (req, res) => {
   try {
-    await expireOld();
-    const u = byId(req.accountId);
+        const u = byId(req.accountId);
     if (!u) return res.status(401).json({ code: 'AUTH', error: 'Please log in again.' });
-       res.json({ ok: true, active: !!u.active || trialOn(u), trial: trialInfo(u),
-      seconds_left: (u.is_admin || u.expires_at == null) ? null : Math.max(0, Math.floor((u.expires_at - Date.now()) / 1000)) });
+    res.json({ ok: true, active: hasAccess(u), trial: trialInfo(u),
+      tokens: (u.is_admin || !u.active) ? null : tokensLeft(u) });
   } catch (err) {
     console.error('subscription error:', err.message);
     res.status(500).json({ error: 'Server error.' });
@@ -384,7 +383,6 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     const id = req.accountId;
     if (tooMany('ai:' + id, 30)) return res.status(429).json({ error: 'Too many questions. Wait a minute.' });
 
-    await expireOld();
     const me = byId(id);
     if (!me) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
     const gate = aiGate(me);
@@ -405,8 +403,9 @@ app.post('/api/agent', requireAuth, async (req, res) => {
         .slice(0, 100)
         .map(c => ({
           id: c.id, email: c.email, phone: c.phone, active: c.active,
-          created_at: iso(c.created_at), last_login_at: iso(c.last_login_at), expires_at: iso(c.expires_at),
-          subscription_ended: isEnded(c) ? 1 : 0,
+          created_at: iso(c.created_at), last_login_at: iso(c.last_login_at),
+          tokens_left: c.is_admin ? null : tokensLeft(c),
+          tokens_finished: isEnded(c) ? 1 : 0,
           trial: c.is_admin ? null : trialInfo(c)     // { on, limit, used, left }
         }));
       adminStr = JSON.stringify({
@@ -444,7 +443,7 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     await chargeTokens(me, Number(j.tokens) || 2000);   // 2000 = fallback if the AI did not report tokens
     let acts = Array.isArray(j.actions) ? j.actions.slice(0, 40) : [];
     let reply = String(j.reply ?? '');
-    const ADMIN_OPS = ['set_user_active', 'set_user_expiry', 'set_user_trial'];
+    const ADMIN_OPS = ['set_user_active', 'set_user_tokens', 'set_user_trial'];
     const adminActs = acts.filter(a => a && ADMIN_OPS.includes(a.op));
     acts = acts.filter(a => !(a && ADMIN_OPS.includes(a.op)));
     if (adminActs.length) {
@@ -465,13 +464,12 @@ app.post('/api/agent', requireAuth, async (req, res) => {
           lines.push(`Trial for ${t.email}: ${ti.on ? 'ON' : 'OFF'}, ${ti.used}/${ti.limit} tokens used today`);
           continue;
         }
-        const on = a.op === 'set_user_expiry' ? true : (a.active === true || a.active === 'true');
+        const on = a.op === 'set_user_tokens' ? true : (a.active === true || a.active === 'true');
         if (t.id === id && !on) { lines.push('You cannot deactivate your own admin account.'); continue; }
-        await setAccess(t.id, { active: on, days: a.days, hours: a.hours, minutes: a.minutes, seconds: a.seconds, date: a.date });
-        const parts = [['days', a.days], ['hours', a.hours], ['minutes', a.minutes], ['seconds', a.seconds]]
-          .filter(([, v]) => parseInt(v, 10) > 0).map(([k, v]) => `${parseInt(v, 10)} ${k}`);
-        const until = !on ? '' : a.date ? ` until ${a.date}` : parts.length ? ' for ' + parts.join(' ') : ' with no end date';
-        lines.push(`${on ? 'Activated' : 'Deactivated'} ${t.email}${until}`);
+        await setAccess(t.id, { active: on, tokens: a.tokens ?? null, add: a.add ?? null });
+        const n = v => Number(v).toLocaleString('en-US');
+        const detail = !on ? '' : a.tokens != null ? ` with ${n(a.tokens)} tokens` : a.add != null ? ` +${n(a.add)} tokens` : '';
+        lines.push(`${on ? 'Activated' : 'Deactivated'} ${t.email}${detail} (balance: ${n(tokensLeft(t))})`);
       }
       reply = (reply + '\n' + lines.map(l => '- ' + l).join('\n')).trim();
     }
@@ -535,8 +533,8 @@ app.post('/api/admin/activate', async (req, res) => {
     const u = byEmail(email);
     if (!u) return res.status(404).json({ error: 'No account with this email.' });
     u.active = on;
-    if (on) u.activated_at = Date.now();
-    else { u.activated_at = null; u.expires_at = Date.now() - 1000; }
+    if (on) { u.activated_at = Date.now(); u.deactivated = false; }
+    else { u.activated_at = null; u.deactivated = true; }
     await saveDb();
     res.json({ ok: true, email, active: !!on });
   } catch (err) {
@@ -561,7 +559,6 @@ app.post('/api/admin/me', requireAuth, (req, res) => {
 
 app.post('/api/admin/users', requireAdmin, async (req, res) => {
   try {
-    await expireOld();
     const users = [...accounts]
       .sort((a, b) => (a.active - b.active) || (b.created_at - a.created_at))
       .map(u => ({
@@ -569,7 +566,8 @@ app.post('/api/admin/users', requireAdmin, async (req, res) => {
         business_type: u.business_type, country: u.country, city: u.city,
         active: u.active, is_admin: u.is_admin,
         created_at: iso(u.created_at), activated_at: iso(u.activated_at),
-        last_login_at: iso(u.last_login_at), expires_at: iso(u.expires_at),
+        last_login_at: iso(u.last_login_at),
+        tokens: u.is_admin ? null : tokensLeft(u),
         ended: isEnded(u) ? 1 : 0,
         trial: u.is_admin ? null : trialInfo(u)
       }));
@@ -587,8 +585,7 @@ app.post('/api/admin/set-active', requireAdmin, async (req, res) => {
     if (!id) return res.status(400).json({ error: 'Missing user id.' });
     if (id === req.accountId && !on) return res.status(400).json({ error: 'You cannot deactivate your own admin account.' });
     if (!byId(id)) return res.status(404).json({ error: 'User not found.' });
-    await setAccess(id, { active: !!on, days: req.body?.days, hours: req.body?.hours,
-      minutes: req.body?.minutes, seconds: req.body?.seconds, date: req.body?.date });
+    await setAccess(id, { active: !!on, tokens: req.body?.tokens ?? null, add: req.body?.add ?? null });
     res.json({ ok: true, id, active: !!on });
   } catch (err) {
     console.error('set-active error:', err.message);
@@ -617,6 +614,4 @@ loadDb();
 app.listen(PORT, async () => {
   console.log(`Server running on port ${PORT}`);
   try { await seedAdmin(); } catch (e) { console.error('seed admin failed:', e.message); }
-  expireOld();
-  setInterval(expireOld, 60000).unref();
 });
