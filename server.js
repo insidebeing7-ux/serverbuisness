@@ -191,7 +191,7 @@ async function chargeTokens(u, n) {
   await saveDb();
 }
 // admin control: { limit: daily limit, add: extra tokens for today, on: true/false }
-async function applyTrial(u, { limit, add, sub, reset, clear, on }) {
+async function applyTrial(u, { limit, add, sub, reset, clear, on, used }) {
   trialRoll(u);
   const n = v => Math.max(0, parseInt(v, 10) || 0);
   if (on === false) u.trial_on = false;
@@ -199,7 +199,8 @@ async function applyTrial(u, { limit, add, sub, reset, clear, on }) {
     u.trial_on = true;
     if (!u.active) u.deactivated = false;     // lets a deactivated account have a trial again
   }
-  if (limit != null) u.trial_limit = n(limit);
+  if (limit != null) { u.trial_limit = n(limit); u.trial_bonus = 0; }   // CHANGED
+  if (used != null) u.trial_used = n(used);                              // NEW
   if (add != null) u.trial_bonus = (u.trial_bonus || 0) + n(add);
   if (sub != null) u.trial_bonus = (u.trial_bonus || 0) - n(sub);
   if (reset) u.trial_used = 0;                           // give the full day again
@@ -597,6 +598,7 @@ app.post('/api/admin/users', requireAdmin, async (req, res) => {
         created_at: iso(u.created_at), activated_at: iso(u.activated_at),
         last_login_at: iso(u.last_login_at),
         tokens: u.is_admin ? null : tokensLeft(u),
+        tokens_total: u.is_admin ? null : (u.tokens_total ?? tokensLeft(u)),   // NEW
         ended: isEnded(u) ? 1 : 0,
         trial: u.is_admin ? null : trialInfo(u)
       }));
@@ -629,6 +631,7 @@ app.post('/api/admin/set-trial', requireAdmin, async (req, res) => {
     if (t.is_admin) return res.status(400).json({ error: 'Admins have no trial.' });
     await applyTrial(t, {
       limit: req.body?.limit ?? null,
+      used: req.body?.used ?? null,          // NEW
       add: req.body?.add ?? null,
       sub: req.body?.sub ?? null,
       reset: req.body?.reset === true,
@@ -648,14 +651,20 @@ app.post('/api/admin/set-tokens', requireAdmin, async (req, res) => {
     if (t.is_admin) return res.status(400).json({ error: 'Admins have no token balance.' });
     const n = v => Math.max(0, parseInt(v, 10) || 0);
     let bal = tokensLeft(t);
-    if (req.body?.clear === true) bal = 0;
-    else if (req.body?.set != null) bal = n(req.body.set);
-    else if (req.body?.add != null) bal += n(req.body.add);
-    else if (req.body?.sub != null) bal = Math.max(0, bal - n(req.body.sub));
-    else return res.status(400).json({ error: 'Nothing to change.' });
-    t.tokens = bal;
+    if (req.body?.total != null) {
+      t.tokens_total = n(req.body.total);
+    } else if (req.body?.left != null || req.body?.set != null || req.body?.clear === true
+            || req.body?.add != null || req.body?.sub != null) {
+      if (req.body?.clear === true) bal = 0;
+      else if (req.body?.left != null) bal = n(req.body.left);
+      else if (req.body?.set != null) bal = n(req.body.set);
+      else if (req.body?.add != null) bal += n(req.body.add);
+      else bal = Math.max(0, bal - n(req.body.sub));
+      t.tokens = bal;
+      if (t.tokens_total == null) t.tokens_total = bal;   // first time: balance = initial amount
+    } else return res.status(400).json({ error: 'Nothing to change.' });
     await saveDb();
-    res.json({ ok: true, tokens: bal });
+    res.json({ ok: true, tokens: tokensLeft(t), tokens_total: t.tokens_total ?? tokensLeft(t) });
   } catch (err) {
     console.error('set-tokens error:', err.message);
     res.status(500).json({ error: 'Server error.' });
