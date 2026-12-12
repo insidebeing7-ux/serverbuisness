@@ -117,6 +117,51 @@ const isEnded = u => u.expires_at != null && u.expires_at < Date.now();
 const byEmail = email => accounts.find(a => a.email === email);
 const byId = id => accounts.find(a => a.id === id);
 
+/* ---------- FREE TRIAL (tokens per day) ---------- */
+const TRIAL_DAILY = Number(process.env.TRIAL_DAILY_TOKENS || 50000);
+const dayKey = () => new Date().toISOString().slice(0, 10);
+// on trial = never paid/activated, not an admin, and not switched off by the admin
+const trialOn = u => !u.is_admin && !u.active && u.expires_at == null && u.trial_on !== false;
+function trialRoll(u) {                       // new day = counter back to zero
+  if (u.trial_day !== dayKey()) { u.trial_day = dayKey(); u.trial_used = 0; u.trial_bonus = 0; }
+}
+function trialInfo(u) {
+  trialRoll(u);
+  const limit = (u.trial_limit ?? TRIAL_DAILY) + (u.trial_bonus || 0);
+  const used = u.trial_used || 0;
+  return { on: trialOn(u), limit, used, left: Math.max(0, limit - used) };
+}
+// null = allowed, otherwise { status, body } to send back
+function aiGate(u) {
+  if (u.active) return null;                  // paid: no limit
+  if (trialOn(u)) {
+    const t = trialInfo(u);
+    if (t.left > 0) return null;
+    return { status: 403, body: { code: 'TRIAL_END',
+      error: `Free trial finished for today (${t.limit.toLocaleString('en-US')} tokens used). Upgrade to keep using the AI: contact insidebeing7@gmail.com.` } };
+  }
+  return { status: 403, body: { code: 'LIMITED',
+    error: 'Your subscription has ended. Contact insidebeing7@gmail.com to renew.' } };
+}
+async function chargeTokens(u, n) {           // only trial accounts are counted
+  if (!trialOn(u)) return;
+  trialRoll(u);
+  u.trial_used = (u.trial_used || 0) + Math.max(0, Math.round(n) || 0);
+  await saveDb();
+}
+// admin control: { limit: daily limit, add: extra tokens for today, on: true/false }
+async function applyTrial(u, { limit, add, on }) {
+  trialRoll(u);
+  if (on === false) { u.trial_on = false; }
+  if (on === true || limit != null || add != null) {
+    u.trial_on = true;
+    if (!u.active) u.expires_at = null;       // lets an ended/deactivated account have a trial again
+  }
+  if (limit != null) u.trial_limit = Math.max(0, parseInt(limit, 10) || 0);
+  if (add != null) u.trial_bonus = (u.trial_bonus || 0) + Math.max(0, parseInt(add, 10) || 0);
+  await saveDb();
+}
+
 // turns off every account whose end date has passed (admins never expire)
 async function expireOld() {
   let changed = false;
@@ -193,7 +238,8 @@ app.post('/api/register', async (req, res) => {
       id: nextId++, business_name: nick.slice(0, 150), owner_name: nick.slice(0, 120), email,
       phone: '', business_type: '', country: '', city: '', address: '', currency: 'TND',
       created_at: Date.now(), password_hash: passwordHash,
-      active: 0, activated_at: null, is_admin: 0, last_login_at: null, expires_at: null
+      active: 0, activated_at: null, is_admin: 0, last_login_at: null, expires_at: null,
+      trial_on: true, trial_limit: TRIAL_DAILY, trial_day: dayKey(), trial_used: 0, trial_bonus: 0
     };
     accounts.push(u);
     await saveDb();
@@ -232,7 +278,8 @@ app.post('/api/login', async (req, res) => {
     await saveDb();
     res.json({ ok: true, token: makeToken(u.id), business: {
       id: u.id, business_name: u.business_name, currency: u.currency, business_type: u.business_type,
-      country: u.country, city: u.city, active: !!u.active, ended: isEnded(u)
+      country: u.country, city: u.city, active: !!u.active || trialOn(u), ended: isEnded(u),
+      trial: trialInfo(u)
     } });
   } catch (err) {
     console.error('login error:', err.message);
@@ -245,7 +292,7 @@ app.post('/api/subscription', requireAuth, async (req, res) => {
     await expireOld();
     const u = byId(req.accountId);
     if (!u) return res.status(401).json({ code: 'AUTH', error: 'Please log in again.' });
-    res.json({ ok: true, active: !!u.active,
+       res.json({ ok: true, active: !!u.active || trialOn(u), trial: trialInfo(u),
       seconds_left: (u.is_admin || u.expires_at == null) ? null : Math.max(0, Math.floor((u.expires_at - Date.now()) / 1000)) });
   } catch (err) {
     console.error('subscription error:', err.message);
@@ -295,7 +342,8 @@ app.post('/api/ask', requireAuth, async (req, res) => {
 
     const u = byId(id);
     if (!u) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
-    if (!u.active) return res.status(403).json({ code: 'LIMITED', error: 'Your subscription has ended. Contact insidebeing7@gmail.com to renew.' });
+        const gate = aiGate(u);
+    if (gate) return res.status(gate.status).json(gate.body);
 
     const msg = String(message ?? '').trim().slice(0, 1000);
     if (!msg) return res.status(400).json({ error: 'Type a question first.' });
@@ -335,7 +383,8 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     await expireOld();
     const me = byId(id);
     if (!me) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
-    if (!me.active) return res.status(403).json({ code: 'LIMITED', error: 'Your subscription has ended. You can still export your data. Contact insidebeing7@gmail.com to renew.' });
+    const gate = aiGate(me);
+    if (gate) return res.status(gate.status).json(gate.body);
 
     const msg = String(message ?? '').trim().slice(0, 2000);
     if (!msg) return res.status(400).json({ error: 'Type a message first.' });
@@ -387,6 +436,7 @@ app.post('/api/agent', requireAuth, async (req, res) => {
       console.error('Agent error:', r.status, JSON.stringify(j).slice(0, 300));
       return res.status(502).json({ error: 'The AI service is unavailable. Try again in a moment.' });
     }
+    await chargeTokens(me, Number(j.tokens) || 2000);   // 2000 = fallback if the AI did not report tokens
     let acts = Array.isArray(j.actions) ? j.actions.slice(0, 40) : [];
     let reply = String(j.reply ?? '');
     const ADMIN_OPS = ['set_user_active', 'set_user_expiry'];
@@ -426,8 +476,8 @@ app.post('/api/import', requireAuth, async (req, res) => {
 
     const u = byId(id);
     if (!u) return res.status(401).json({ code: 'AUTH', error: 'Unknown business. Please log in again.' });
-    if (!u.active) return res.status(403).json({ code: 'LIMITED', error: 'Your subscription has ended. Import is disabled. Contact insidebeing7@gmail.com to renew.' });
-
+        const gate = aiGate(u);
+    if (gate) return res.status(gate.status).json(gate.body);
     const r = await fetch(AI_URL + '/erp-import', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': AI_KEY },
