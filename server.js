@@ -87,7 +87,7 @@ app.use((req, res, next) => {
    All accounts live in the `accounts` array and are saved to a JSON file.
    Dates are stored as milliseconds (Date.now()) and sent out as ISO text.
    ===================================================================== */
-const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const sbHeaders = { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABASE_KEY, 'Content-Type': 'application/json' };
 let accounts = [];
