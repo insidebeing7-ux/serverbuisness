@@ -394,7 +394,7 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     delete parsed.admin_clients;
 
     let adminStr = '';
-    const ADMIN_RE = /\b(users?|accounts?|registered|activat\w*|deactivat\w*|expir\w*|subscriptions?|renew\w*|extend|pending)\b|compte|utilisateur|abonnement|مستخدم|حساب|اشتراك/i;
+    const ADMIN_RE = /\b(users?|accounts?|registered|activat\w*|deactivat\w*|expir\w*|subscriptions?|renew\w*|extend|pending|trial|tokens?)\b|compte|utilisateur|abonnement|essai|مستخدم|حساب|اشتراك|تجربة/i;
     if (me.is_admin && ADMIN_RE.test(msg)) {
       const clients = [...accounts]
         .sort((a, b) => (a.active - b.active) || (b.created_at - a.created_at))
@@ -402,7 +402,8 @@ app.post('/api/agent', requireAuth, async (req, res) => {
         .map(c => ({
           id: c.id, email: c.email, phone: c.phone, active: c.active,
           created_at: iso(c.created_at), last_login_at: iso(c.last_login_at), expires_at: iso(c.expires_at),
-          subscription_ended: isEnded(c) ? 1 : 0
+          subscription_ended: isEnded(c) ? 1 : 0,
+          trial: c.is_admin ? null : trialInfo(c)     // { on, limit, used, left }
         }));
       adminStr = JSON.stringify({
         total: clients.length,
@@ -439,7 +440,7 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     await chargeTokens(me, Number(j.tokens) || 2000);   // 2000 = fallback if the AI did not report tokens
     let acts = Array.isArray(j.actions) ? j.actions.slice(0, 40) : [];
     let reply = String(j.reply ?? '');
-    const ADMIN_OPS = ['set_user_active', 'set_user_expiry'];
+    const ADMIN_OPS = ['set_user_active', 'set_user_expiry', 'set_user_trial'];
     const adminActs = acts.filter(a => a && ADMIN_OPS.includes(a.op));
     acts = acts.filter(a => !(a && ADMIN_OPS.includes(a.op)));
     if (adminActs.length) {
@@ -449,7 +450,17 @@ app.post('/api/agent', requireAuth, async (req, res) => {
         const email = String(a.email ?? '').trim().toLowerCase();
         const aid = parseInt(a.id, 10) || 0;
         const t = accounts.find(x => (email && x.email === email) || (aid && x.id === aid));
-        if (!t) { lines.push(`No account found for ${email || a.id}.`); continue; }
+                if (!t) { lines.push(`No account found for ${email || a.id}.`); continue; }
+        if (a.op === 'set_user_trial') {
+          await applyTrial(t, {
+            limit: a.limit ?? null,
+            add: a.add ?? null,
+            on: a.on === false || a.on === 'false' ? false : (a.on === true || a.on === 'true' ? true : undefined)
+          });
+          const ti = trialInfo(t);
+          lines.push(`Trial for ${t.email}: ${ti.on ? 'ON' : 'OFF'}, ${ti.used}/${ti.limit} tokens used today`);
+          continue;
+        }
         const on = a.op === 'set_user_expiry' ? true : (a.active === true || a.active === 'true');
         if (t.id === id && !on) { lines.push('You cannot deactivate your own admin account.'); continue; }
         await setAccess(t.id, { active: on, days: a.days, hours: a.hours, minutes: a.minutes, seconds: a.seconds, date: a.date });
@@ -555,7 +566,8 @@ app.post('/api/admin/users', requireAdmin, async (req, res) => {
         active: u.active, is_admin: u.is_admin,
         created_at: iso(u.created_at), activated_at: iso(u.activated_at),
         last_login_at: iso(u.last_login_at), expires_at: iso(u.expires_at),
-        ended: isEnded(u) ? 1 : 0
+        ended: isEnded(u) ? 1 : 0,
+        trial: u.is_admin ? null : trialInfo(u)
       }));
     res.json({ users });
   } catch (err) {
@@ -579,7 +591,23 @@ app.post('/api/admin/set-active', requireAdmin, async (req, res) => {
     res.status(500).json({ error: 'Server error.' });
   }
 });
-
+app.post('/api/admin/set-trial', requireAdmin, async (req, res) => {
+  try {
+    const id = parseInt(req.body?.id, 10);
+    const t = byId(id);
+    if (!t) return res.status(404).json({ error: 'User not found.' });
+    if (t.is_admin) return res.status(400).json({ error: 'Admins have no trial.' });
+    await applyTrial(t, {
+      limit: req.body?.limit ?? null,
+      add: req.body?.add ?? null,
+      on: typeof req.body?.on === 'boolean' ? req.body.on : undefined
+    });
+    res.json({ ok: true, trial: trialInfo(t) });
+  } catch (err) {
+    console.error('set-trial error:', err.message);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
 /* ================= start ================= */
 loadDb();
 app.listen(PORT, async () => {
