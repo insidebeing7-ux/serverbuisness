@@ -195,18 +195,22 @@ async function setAccess(id, { active, days, hours, minutes, seconds, date }) {
 async function seedAdmin() {
   const email = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
   const pw = String(process.env.ADMIN_PASSWORD || '');
-  if (!email || !pw) return;
+  if (!email || !pw) {
+    console.error('ADMIN_EMAIL or ADMIN_PASSWORD is MISSING on the server: no admin account can be created.');
+    return;
+  }
   let u = byEmail(email);
   if (!u) {
     u = { id: nextId++, business_name: 'Ledgerline Admin', owner_name: 'Manager', email, phone: '', business_type: '',
       country: '', city: '', address: '', currency: 'TND', created_at: Date.now(), password_hash: null,
       active: 1, activated_at: Date.now(), is_admin: 1, last_login_at: null, expires_at: null };
     accounts.push(u);
-    u.password_hash = await hashPassword(pw);
     console.log('Admin account created:', email);
-  } else if (!u.is_admin || !u.active) {
-    u.is_admin = 1; u.active = 1; u.activated_at = u.activated_at || Date.now();
+  } else {
+    u.is_admin = 1; u.active = 1; u.expires_at = null; u.activated_at = u.activated_at || Date.now();
+    console.log('Admin account found, password synced from ADMIN_PASSWORD:', email);
   }
+  u.password_hash = await hashPassword(pw);   // always matches the Render variable
   await saveDb();
 }
 
