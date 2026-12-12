@@ -87,33 +87,46 @@ app.use((req, res, next) => {
    All accounts live in the `accounts` array and are saved to a JSON file.
    Dates are stored as milliseconds (Date.now()) and sent out as ISO text.
    ===================================================================== */
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const DB_FILE = path.join(DATA_DIR, 'erp_businesses.json');
+const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
+const sbHeaders = { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABASE_KEY, 'Content-Type': 'application/json' };
 let accounts = [];
 let nextId = 1;
 let writing = Promise.resolve();
 
-function loadDb() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (fs.existsSync(DB_FILE)) {
-    const j = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-    accounts = Array.isArray(j.accounts) ? j.accounts : [];
-    nextId = j.nextId || Math.max(0, ...accounts.map(a => a.id)) + 1;
-    // one-time migration: dates are gone, every account gets a token balance
-    accounts.forEach(a => {
-      if (a.tokens == null) a.tokens = (a.active && !a.is_admin) ? 1000000 : 0;   // change 1000000 if you want
-      delete a.expires_at;
-    });
+async function loadDb() {
+  if (!SUPABASE_URL || !SUPABASE_KEY) {
+    console.error('SUPABASE_URL and SUPABASE_SERVICE_KEY are required');
+    process.exit(1);
   }
-  console.log('JS database ready:', DB_FILE, '-', accounts.length, 'account(s)');
+  const all = [];
+  for (let from = 0; ; from += 1000) {          // Supabase returns at most 1000 rows per request
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/accounts?select=data&order=id&limit=1000&offset=${from}`, { headers: sbHeaders });
+    if (!r.ok) throw new Error('Supabase load failed: ' + r.status + ' ' + await r.text());
+    const rows = await r.json();
+    all.push(...rows.map(x => x.data));
+    if (rows.length < 1000) break;
+  }
+  accounts = all;
+  nextId = Math.max(0, ...accounts.map(a => a.id)) + 1;
+  accounts.forEach(a => {
+    if (a.tokens == null) a.tokens = (a.active && !a.is_admin) ? 1000000 : 0;
+    delete a.expires_at;
+  });
+  console.log('Supabase database ready -', accounts.length, 'account(s)');
 }
-// writes are queued and atomic (temp file, then rename) so the file never gets half-written
+// writes are queued so two saves never overlap
 function saveDb() {
-  const snapshot = JSON.stringify({ nextId, accounts });
+  const rows = JSON.parse(JSON.stringify(accounts)).map(a => ({ id: a.id, data: a }));
   writing = writing.then(async () => {
-    const tmp = DB_FILE + '.tmp';
-    await fs.promises.writeFile(tmp, snapshot);
-    await fs.promises.rename(tmp, DB_FILE);
+    for (let i = 0; i < rows.length; i += 500) {
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/accounts?on_conflict=id`, {
+        method: 'POST',
+        headers: { ...sbHeaders, Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(rows.slice(i, i + 500))
+      });
+      if (!r.ok) throw new Error('Supabase save failed: ' + r.status + ' ' + await r.text());
+    }
   }).catch(e => console.error('db save error:', e.message));
   return writing;
 }
@@ -612,8 +625,10 @@ app.post('/api/admin/set-trial', requireAdmin, async (req, res) => {
   }
 });
 /* ================= start ================= */
-loadDb();
-app.listen(PORT, async () => {
-  console.log(`Server running on port ${PORT}`);
-  try { await seedAdmin(); } catch (e) { console.error('seed admin failed:', e.message); }
-});
+(async () => {
+  await loadDb();
+  app.listen(PORT, async () => {
+    console.log(`Server running on port ${PORT}`);
+    try { await seedAdmin(); } catch (e) { console.error('seed admin failed:', e.message); }
+  });
+})().catch(e => { console.error('startup failed:', e.message); process.exit(1); });
