@@ -12,11 +12,6 @@ async function hashPassword(pw) {
 }
 async function checkPassword(pw, stored) {
   const s = String(stored || '');
-  if (s.startsWith('plain:')) {
-    const a = Buffer.from(pw);
-    const b = Buffer.from(s.slice(6));
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
-  }
   const [salt, hex] = s.split(':');
   if (!salt || !hex) return false;
   const hash = await scrypt(pw, salt, 64);
@@ -58,15 +53,19 @@ function requireAuth(req, res, next) {
     const want = crypto.createHmac('sha256', SESSION_SECRET).update(`${id}.${exp}`).digest('hex');
     const a = Buffer.from(sig), b = Buffer.from(want);
     if (a.length === b.length && crypto.timingSafeEqual(a, b) && Number(exp) > Date.now()) {
-      req.accountId = parseInt(id, 10);
-      return next();
+      const acc = byId(parseInt(id, 10));
+      const issued = Number(exp) - 7 * 24 * 3600 * 1000;
+      if (acc && !(acc.token_after && issued < acc.token_after)) {
+        req.accountId = acc.id;
+        return next();
+      }
     }
   }
   res.status(401).json({ code: 'AUTH', error: 'Please log in again.' });
 }
 app.use((req, res, next) => {
-  res.setHeader('X-Served-By', 'ledgerline-erp');
-  console.log(req.method, req.path, req.headers.origin || '');
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.path !== '/health') console.log(req.method, req.path, req.headers.origin || '');   // pings do not fill the logs
   next();
 });
 app.use((req, res, next) => {
@@ -125,8 +124,9 @@ async function loadDb() {
   console.log('Supabase database ready -', accounts.length, 'account(s)');
 }
 // writes are queued so two saves never overlap
-function saveDb() {
-  const rows = JSON.parse(JSON.stringify(accounts)).map(a => ({ id: a.id, data: a }));
+function saveDb(only) {
+  const list = only ? [].concat(only) : accounts;      // saveDb(u) = just that account
+  const rows = JSON.parse(JSON.stringify(list)).map(a => ({ id: a.id, data: a }));
   const job = writing.then(async () => {
     for (let i = 0; i < rows.length; i += 500) {
       const r = await fetch(`${SUPABASE_URL}/rest/v1/accounts?on_conflict=id`, {
@@ -182,13 +182,12 @@ async function chargeTokens(u, n) {
   if (u.is_admin) return;
   if (u.active) {                             // paid: subtract from the balance
     u.tokens = Math.max(0, tokensLeft(u) - cost);
-    await saveDb();
-    return;
-  }
-  if (!trialOn(u)) return;                    // trial: daily counter
-  trialRoll(u);
-  u.trial_used = (u.trial_used || 0) + cost;
-  await saveDb();
+  } else if (trialOn(u)) {                    // trial: daily counter
+    trialRoll(u);
+    u.trial_used = (u.trial_used || 0) + cost;
+  } else return;
+  try { await saveDb(u); }                    // the user already got the answer: never fail now
+  catch (e) { console.error('charge save failed:', e.message); }
 }
 // admin control: { limit: daily limit, add: extra tokens for today, on: true/false }
 async function applyTrial(u, { limit, add, sub, reset, clear, on, used }) {
@@ -246,10 +245,9 @@ async function seedAdmin() {
 /* ================= routes ================= */
 app.get('/health', (req, res) => res.send('ok'));
 app.get('/api/register-check', (req, res) => res.json({ ok: true, route: 'register ready' }));
-app.get('/api/ai-check', (req, res) => res.json({
+app.get('/api/ai-check', requireAuth, (req, res) => res.json({
   ai_url_set: !!process.env.AI_URL,
-  ai_key_set: !!process.env.AI_SERVICE_KEY,
-  ai_url: process.env.AI_URL || null
+  ai_key_set: !!process.env.AI_SERVICE_KEY
 }));
 
 app.post('/api/register', async (req, res) => {
@@ -300,7 +298,7 @@ hashPassword('dummy-password').then(h => { DUMMY_HASH = h; });
 
 app.post('/api/login', async (req, res) => {
   try {
-    const email = String(req.body?.username ?? req.body?.email ?? '').trim().toLowerCase();
+     const email = String(req.body?.username ?? req.body?.email ?? '').trim().toLowerCase().slice(0, 150);
     const password = String(req.body?.password ?? '').slice(0, 100);
     if (tooMany('login-ip:' + req.ip, 20) || tooMany('login:' + email))
       return res.status(429).json({ error: 'Too many tries. Wait a minute.' });
@@ -308,7 +306,7 @@ app.post('/api/login', async (req, res) => {
     const passOk = await checkPassword(password, u ? u.password_hash : DUMMY_HASH);
     if (!u || !passOk) return res.status(401).json({ error: 'Wrong email or password.' });
     u.last_login_at = Date.now();
-    await saveDb();
+    saveDb(u).catch(e => console.error('login save failed:', e.message));   // login must work even if the save fails
     res.json({ ok: true, token: makeToken(u.id), business: {
       id: u.id, business_name: u.business_name, currency: u.currency, business_type: u.business_type,
            country: u.country, city: u.city, active: hasAccess(u), ended: isEnded(u),
@@ -355,8 +353,9 @@ app.post('/api/set-password', requireAuth, async (req, res) => {
     if (!(await checkPassword(current, u.password_hash)))
       return res.status(401).json({ error: 'Current password is wrong.' });
     u.password_hash = await hashPassword(password);
-    await saveDb();
-    res.json({ ok: true });
+    u.token_after = Date.now();                 // every older login token stops working
+    await saveDb(u);
+    res.json({ ok: true, token: makeToken(u.id) });   // the current browser gets a fresh one
   } catch (err) {
     console.error('password error:', err.message);
     res.status(500).json({ error: 'Server error. Please try again.' });
@@ -399,6 +398,7 @@ app.post('/api/ask', requireAuth, async (req, res) => {
       console.error('AI error:', r.status, JSON.stringify(j).slice(0, 300));
       return res.status(502).json({ error: 'The AI service is unavailable. Try again in a moment.' });
     }
+        await chargeTokens(u, 2000);   // /erp-chat does not report tokens
     res.json({ reply: j.reply || '' });
   } catch (err) {
     console.error('ask error:', err.message, err.cause ? String(err.cause) : '');
@@ -550,6 +550,7 @@ app.post('/api/import', requireAuth, async (req, res) => {
       console.error('Import error:', r.status, JSON.stringify(j).slice(0, 300));
       return res.status(502).json({ error: 'The AI service is unavailable. Try again in a moment.' });
     }
+    await chargeTokens(u, Number(j.tokens) || 3000);
     res.json({
       reply: String(j.reply ?? ''),
       sheets: Array.isArray(j.sheets) ? j.sheets.slice(0, 30) : [],
@@ -680,10 +681,40 @@ app.post('/api/admin/set-tokens', requireAdmin, async (req, res) => {
     res.status(500).json({ error: 'Server error.' });
   }
 });
+/* ================= crash guards ================= */
+process.on('unhandledRejection', e => console.error('unhandledRejection:', (e && e.message) || e));
+process.on('uncaughtException', e => console.error('uncaughtException:', (e && e.stack) || e));
+
+app.use((req, res) => res.status(404).json({ error: 'Not found' }));
+app.use((err, req, res, next) => {          // bad JSON, body too big, any thrown error: always JSON, never a crash
+  if (res.headersSent) return next(err);
+  const bad = err && (err.type === 'entity.parse.failed' || err.type === 'entity.too.large');
+  console.error('express error:', err && err.message);
+  res.status(bad ? 400 : 500).json({ error: bad ? 'Bad request.' : 'Server error.' });
+});
+
+/* ================= keep the AI server awake (Render free sleeps after ~15 min) ================= */
+function keepAIAwake() {
+  if (!AI_URL) return;
+  const ping = () => fetch(AI_URL + '/health', { signal: AbortSignal.timeout(70000) })
+    .then(r => console.log('AI ping:', r.status))
+    .catch(e => console.log('AI ping failed:', e.message));
+  ping();
+  setInterval(ping, 10 * 60 * 1000);        // every 10 minutes
+}
+
 /* ================= start ================= */
 (async () => {
-  await loadDb();
+  for (let i = 1; ; i++) {                  // Supabase may be slow for a moment: retry instead of dying
+    try { await loadDb(); break; }
+    catch (e) {
+      console.error(`loadDb attempt ${i} failed:`, e.message);
+      if (i >= 5) throw e;
+      await new Promise(r => setTimeout(r, 3000 * i));
+    }
+  }
   await seedAdmin();                       // this writes to Supabase, so it doubles as a write test
   console.log('Supabase write test OK');
   app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+  keepAIAwake();
 })().catch(e => { console.error('startup failed:', e.message); process.exit(1); });
