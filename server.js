@@ -485,7 +485,7 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     acts = acts.filter(a => !(a && ADMIN_OPS.includes(a.op)));
     if (adminActs.length && !me.is_admin) reply += '\n- Not allowed: admin only.';
     // nothing is changed here: the manager must confirm first (see /api/admin/apply-actions)
-    res.json({ reply, actions: acts, adminPending: me.is_admin ? adminActs : [] });
+    res.json({ reply, actions: acts, adminPending: me.is_admin ? adminActs : [], truncated: !!j.truncated });
   } catch (err) {
     console.error('agent error:', err.message, err.cause ? String(err.cause) : '');
     res.status(500).json({ error: 'Server error. Please try again.' });
