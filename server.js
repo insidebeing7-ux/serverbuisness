@@ -316,7 +316,7 @@ app.post('/api/login', async (req, res) => {
     saveDb(u).catch(e => console.error('login save failed:', e.message));   // login must work even if the save fails
     res.json({ ok: true, token: makeToken(u.id), business: {
       id: u.id, business_name: u.business_name, currency: u.currency, business_type: u.business_type,
-           country: u.country, city: u.city, active: hasAccess(u), ended: isEnded(u),
+                      country: u.country, city: u.city, active: true, ai: !aiGate(u), ended: isEnded(u),
       tokens: u.is_admin ? null : tokensLeft(u),
       trial: trialInfo(u)
     } });
@@ -330,7 +330,7 @@ app.post('/api/subscription', requireAuth, async (req, res) => {
   try {
         const u = byId(req.accountId);
     if (!u) return res.status(401).json({ code: 'AUTH', error: 'Please log in again.' });
-    res.json({ ok: true, active: hasAccess(u), trial: trialInfo(u),
+        res.json({ ok: true, active: true, ai: !aiGate(u), trial: trialInfo(u),
       tokens: (u.is_admin || !u.active) ? null : tokensLeft(u) });
   } catch (err) {
     console.error('subscription error:', err.message);
