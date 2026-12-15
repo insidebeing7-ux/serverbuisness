@@ -384,7 +384,7 @@ app.post('/api/ask', requireAuth, async (req, res) => {
         const gate = aiGate(u);
     if (gate) return res.status(gate.status).json(gate.body);
 
-    const msg = String(message ?? '').trim().slice(0, 1000);
+    const msg = String(message ?? '').trim().slice(0, 20000);
     if (!msg) return res.status(400).json({ error: 'Type a question first.' });
 
     const r = await fetch(AI_URL + '/erp-chat', {
@@ -425,7 +425,7 @@ app.post('/api/agent', requireAuth, async (req, res) => {
     const gate = aiGate(me);
     if (gate) return res.status(gate.status).json(gate.body);
 
-    const msg = String(message ?? '').trim().slice(0, 2000);
+    const msg = String(message ?? '').trim().slice(0, 20000);
     if (!msg) return res.status(400).json({ error: 'Type a message first.' });
 
     let parsed = {};
