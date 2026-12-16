@@ -156,6 +156,7 @@ const byId = id => accounts.find(a => a.id === id);
 
 /* ---------- FREE TRIAL (tokens per day) ---------- */
 const TRIAL_DAILY = Number(process.env.TRIAL_DAILY_TOKENS || 50000);
+const NEW_USER_TOKENS = Number(process.env.NEW_USER_TOKENS || 50000);   // tokens every new account starts with
 const dayKey = () => new Date().toISOString().slice(0, 10);
 // on trial = never paid/activated, not an admin, and not switched off by the admin
 const trialOn = u => !u.is_admin && !u.active && !u.deactivated && u.trial_on !== false;
@@ -276,13 +277,13 @@ app.post('/api/register', async (req, res) => {
       id: nextId++, business_name: nick.slice(0, 150), owner_name: nick.slice(0, 120), email,
       phone: '', business_type: '', country: '', city: '', address: '', currency: 'TND',
       created_at: Date.now(), password_hash: passwordHash,
-            active: 0, activated_at: null, is_admin: 0, last_login_at: null, tokens: 0,
-      trial_on: true, trial_limit: TRIAL_DAILY, trial_day: dayKey(), trial_used: 0, trial_bonus: 0
+      active: 1, activated_at: Date.now(), is_admin: 0, last_login_at: null,
+      tokens: NEW_USER_TOKENS, tokens_total: NEW_USER_TOKENS
     };
     accounts.push(u);
     try { await saveDb(); }
     catch (e) { accounts.splice(accounts.indexOf(u), 1); throw e; }
-    res.json({ ok: true, id: u.id, active: false });
+    res.json({ ok: true, id: u.id, active: true });
   } catch (err) {
     console.error('register error:', err.message);
     res.status(500).json({ error: 'Server error. Please try again.' });
